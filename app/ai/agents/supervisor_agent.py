@@ -269,9 +269,12 @@ class SupervisorAgent(BaseAgent):
         if not alerts:
             return False
 
-        main_agent = self.registry.get(
-            "main_agent"
-        )
+        # AgentRegistry.get() raises KeyError when
+        # the requested agent is not registered.
+        try:
+            main_agent = self.registry.get("main_agent")
+        except KeyError:
+            return False
 
         if main_agent is None:
             return False

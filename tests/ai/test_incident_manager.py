@@ -1,61 +1,141 @@
-from app.database import get_connection
+
+import pytest
+
 from app.ai.monitoring.incident_manager import (
-    initialize_incident_table,
     record_incident,
     list_incidents,
+    acknowledge_incident,
+    resolve_incident,
 )
 
-TEST_AGENT = "test_supervisor_agent"
-TEST_DESCRIPTION = "TEST ONLY - simulated monitoring failure"
 
-# 1. Create the incident table.
-initialize_incident_table()
-print("Incident table initialized.")
-
-# 2. Record the first occurrence.
-first = record_incident(
-    agent_id=TEST_AGENT,
-    incident_type="test_failure",
-    description=TEST_DESCRIPTION,
-    severity="HIGH",
-)
-print("\nFirst occurrence:", first)
-
-# 3. Record the same incident again.
-second = record_incident(
-    agent_id=TEST_AGENT,
-    incident_type="test_failure",
-    description=TEST_DESCRIPTION,
-    severity="HIGH",
-)
-print("\nSecond occurrence:", second)
-
-# 4. Verify persistence and occurrence count.
-incidents = [
-    item for item in list_incidents(status="OPEN")
-    if item["agent_id"] == TEST_AGENT
-    and item["description"] == TEST_DESCRIPTION
-]
-
-print("\n========== INCIDENT VERIFICATION ==========")
-for incident in incidents:
-    print(incident)
-
-assert len(incidents) == 1, "Duplicate incident was created."
-assert incidents[0]["occurrence_count"] == 2
-assert first["incident_id"] == second["incident_id"]
-
-print("\nSUCCESS: One incident, two occurrences.")
-
-# 5. Remove only our test record.
-connection = get_connection()
-try:
-    connection.execute(
-        "DELETE FROM ai_incidents WHERE agent_id = ?",
-        (TEST_AGENT,),
+def test_create_incident(incident_db):
+    result = record_incident(
+        agent_id="test_agent",
+        incident_type="agent_error",
+        description="Simulated agent failure",
+        severity="HIGH",
     )
-    connection.commit()
-finally:
-    connection.close()
 
-print("Test record cleaned up.")
+    incidents = list_incidents(status="OPEN")
+
+    assert result["action"] == "created"
+    assert len(incidents) == 1
+    assert incidents[0]["severity"] == "HIGH"
+    assert incidents[0]["occurrence_count"] == 1
+
+
+def test_duplicate_incident_updates_occurrence_count(incident_db):
+    first = record_incident(
+        agent_id="test_agent",
+        incident_type="agent_error",
+        description="Simulated failure",
+        severity="HIGH",
+    )
+
+    second = record_incident(
+        agent_id="test_agent",
+        incident_type="agent_error",
+        description="Simulated failure again",
+        severity="HIGH",
+    )
+
+    incidents = list_incidents(status="OPEN")
+
+    assert first["incident_id"] == second["incident_id"]
+    assert second["action"] == "updated"
+    assert len(incidents) == 1
+    assert incidents[0]["occurrence_count"] == 2
+
+
+def test_incident_severity_escalation(incident_db):
+    first = record_incident(
+        agent_id="test_agent",
+        incident_type="agent_error",
+        description="Initial failure",
+        severity="HIGH",
+    )
+
+    second = record_incident(
+        agent_id="test_agent",
+        incident_type="agent_error",
+        description="Failure became critical",
+        severity="CRITICAL",
+    )
+
+    incidents = list_incidents(status="OPEN")
+
+    assert first["incident_id"] == second["incident_id"]
+    assert second["action"] == "severity_escalated"
+    assert incidents[0]["severity"] == "CRITICAL"
+
+
+def test_incident_severity_cannot_be_downgraded(incident_db):
+    record_incident(
+        agent_id="test_agent",
+        incident_type="agent_error",
+        description="Critical failure",
+        severity="CRITICAL",
+    )
+
+    result = record_incident(
+        agent_id="test_agent",
+        incident_type="agent_error",
+        description="Failure detected again",
+        severity="HIGH",
+    )
+
+    incidents = list_incidents(status="OPEN")
+
+    assert result["action"] == "updated"
+    assert incidents[0]["severity"] == "CRITICAL"
+
+
+def test_acknowledge_incident(incident_db):
+    created = record_incident(
+        agent_id="test_agent",
+        incident_type="agent_error",
+        description="Test acknowledgement",
+        severity="HIGH",
+    )
+
+    result = acknowledge_incident(created["incident_id"])
+
+    assert result["status"] == "ACKNOWLEDGED"
+    assert len(list_incidents(status="OPEN")) == 0
+    assert len(list_incidents(status="ACKNOWLEDGED")) == 1
+
+
+def test_resolve_incident(incident_db):
+    created = record_incident(
+        agent_id="test_agent",
+        incident_type="agent_error",
+        description="Test resolution",
+        severity="HIGH",
+    )
+
+    result = resolve_incident(created["incident_id"])
+
+    assert result["status"] == "RESOLVED"
+    assert len(list_incidents(status="OPEN")) == 0
+    assert len(list_incidents(status="RESOLVED")) == 1
+
+
+def test_invalid_severity_is_rejected(incident_db):
+    with pytest.raises(ValueError):
+        record_incident(
+            agent_id="test_agent",
+            incident_type="agent_error",
+            description="Invalid severity test",
+            severity="URGENT",
+        )
+
+
+def test_empty_incident_details_are_rejected(incident_db):
+    with pytest.raises(ValueError):
+        record_incident(
+            agent_id="",
+            incident_type="agent_error",
+            description="Invalid agent",
+            severity="HIGH",
+        )
