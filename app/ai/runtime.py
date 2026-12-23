@@ -6,6 +6,7 @@ from app.ai.communication.message_bus import MessageBus
 from app.ai.agents.main_agent import MainAgent
 from app.ai.agents.supervisor_agent import SupervisorAgent
 from app.ai.agents.inventory_agent import InventoryAgent
+from app.ai.agents.purchase_agent import PurchaseAgent
 
 from app.ai.monitoring.monitoring_engine import MonitoringEngine
 
@@ -41,6 +42,10 @@ def create_ai_runtime():
     inventory_agent = InventoryAgent()
     registry.register(inventory_agent)
 
+    # Purchase Agent
+    purchase_agent = PurchaseAgent()
+    registry.register(purchase_agent)
+
     # Background monitoring
     monitoring_engine = MonitoringEngine(
         supervisor=supervisor,
@@ -54,5 +59,6 @@ def create_ai_runtime():
         "main_agent": main_agent,
         "supervisor": supervisor,
         "inventory_agent": inventory_agent,
+        "purchase_agent": purchase_agent,
         "monitoring_engine": monitoring_engine,
     }

@@ -1,3 +1,4 @@
+
 import pytest
 
 from app.ai.core.base_agent import BaseAgent
@@ -21,6 +22,23 @@ class MockInventoryAgent(BaseAgent):
         return {
             "product": task.get("product"),
             "available_stock": 120,
+        }
+
+
+class MockPurchaseAgent(BaseAgent):
+    def __init__(self):
+        super().__init__(
+            agent_id="purchase_agent",
+            name="Purchase Agent",
+            department="Purchase",
+            description="Handles purchase requests.",
+            capabilities=["get_purchases"],
+        )
+
+    def process(self, task: dict) -> dict:
+        return {
+            "total_purchases": 5,
+            "operation": task.get("operation"),
         }
 
 
@@ -156,3 +174,62 @@ def test_main_agent_reports_department_execution_failure(main_agent_setup):
     assert report["status"] == "failed"
     assert report["error"] == "Simulated department failure"
     assert task_manager.list_tasks(status="failed")
+
+
+def test_main_agent_successful_purchase_delegation():
+    registry = AgentRegistry()
+    task_manager = TaskManager(registry)
+    message_bus = MessageBus(registry)
+
+    purchase_agent = MockPurchaseAgent()
+    main_agent = MainAgent(registry, task_manager, message_bus)
+
+    registry.register(purchase_agent)
+    registry.register(main_agent)
+
+    result = main_agent.run({
+        "agent_id": "purchase_agent",
+        "description": "Retrieve purchase records.",
+        "payload": {
+            "operation": "get_purchases",
+        },
+    })
+
+    assert result.status == "completed"
+
+    report = result.data["department_report"]
+
+    assert report["agent_id"] == "purchase_agent"
+    assert report["agent_name"] == "Purchase Agent"
+    assert report["status"] == "completed"
+    assert report["result"]["data"]["total_purchases"] == 5
+    assert task_manager.count() == 1
+
+
+def test_main_agent_sends_purchase_assignment_and_result_messages():
+    registry = AgentRegistry()
+    task_manager = TaskManager(registry)
+    message_bus = MessageBus(registry)
+
+    purchase_agent = MockPurchaseAgent()
+    main_agent = MainAgent(registry, task_manager, message_bus)
+
+    registry.register(purchase_agent)
+    registry.register(main_agent)
+
+    main_agent.run({
+        "agent_id": "purchase_agent",
+        "description": "Retrieve purchase records.",
+        "payload": {
+            "operation": "get_purchases",
+        },
+    })
+
+    messages = message_bus.history("purchase_agent")
+
+    assert len(messages) == 2
+    assert messages[0]["message_type"] == "task_assignment"
+    assert messages[0]["sender_id"] == "main_agent"
+    assert messages[1]["message_type"] == "task_result"
+    assert messages[1]["receiver_id"] == "main_agent"
+    assert messages[0]["correlation_id"] == messages[1]["correlation_id"]
