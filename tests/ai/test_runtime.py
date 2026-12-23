@@ -73,13 +73,15 @@ def test_runtime_registers_all_agents():
     supervisor = runtime["supervisor"]
     inventory_agent = runtime["inventory_agent"]
     purchase_agent = runtime["purchase_agent"]
+    sales_agent = runtime["sales_agent"]
 
     assert registry.get("main_agent") is main_agent
     assert registry.get("supervisor_agent") is supervisor
     assert registry.get("inventory_agent") is inventory_agent
     assert registry.get("purchase_agent") is purchase_agent
+    assert registry.get("sales_agent") is sales_agent
 
-    assert registry.count() == 4
+    assert registry.count() == 5
 
 
 def test_runtime_shares_infrastructure():
@@ -131,6 +133,19 @@ def test_runtime_purchase_agent_registration():
     assert purchase_agent.department == "Purchase"
 
     assert registry.get("purchase_agent") is purchase_agent
+
+
+def test_runtime_sales_agent_registration():
+    runtime = create_ai_runtime()
+
+    sales_agent = runtime["sales_agent"]
+    registry = runtime["registry"]
+
+    assert sales_agent.agent_id == "sales_agent"
+    assert sales_agent.name == "Sales Agent"
+    assert sales_agent.department == "Sales"
+
+    assert registry.get("sales_agent") is sales_agent
 
 
 def test_main_agent_delegates_to_inventory_agent():

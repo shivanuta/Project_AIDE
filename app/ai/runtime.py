@@ -7,6 +7,7 @@ from app.ai.agents.main_agent import MainAgent
 from app.ai.agents.supervisor_agent import SupervisorAgent
 from app.ai.agents.inventory_agent import InventoryAgent
 from app.ai.agents.purchase_agent import PurchaseAgent
+from app.ai.agents.sales_agent import SalesAgent
 
 from app.ai.monitoring.monitoring_engine import MonitoringEngine
 
@@ -46,6 +47,10 @@ def create_ai_runtime():
     purchase_agent = PurchaseAgent()
     registry.register(purchase_agent)
 
+    # Sales Agent
+    sales_agent = SalesAgent()
+    registry.register(sales_agent)
+
     # Background monitoring
     monitoring_engine = MonitoringEngine(
         supervisor=supervisor,
@@ -60,5 +65,6 @@ def create_ai_runtime():
         "supervisor": supervisor,
         "inventory_agent": inventory_agent,
         "purchase_agent": purchase_agent,
+        "sales_agent": sales_agent,
         "monitoring_engine": monitoring_engine,
     }
