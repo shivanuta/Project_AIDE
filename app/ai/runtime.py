@@ -1,16 +1,19 @@
+
 from app.ai.core.agent_registry import AgentRegistry
 from app.ai.core.task_manager import TaskManager
 from app.ai.communication.message_bus import MessageBus
 
 from app.ai.agents.main_agent import MainAgent
 from app.ai.agents.supervisor_agent import SupervisorAgent
+from app.ai.agents.inventory_agent import InventoryAgent
 
 from app.ai.monitoring.monitoring_engine import MonitoringEngine
 
 
 def create_ai_runtime():
     """
-    Create shared AI infrastructure for Project_AIDE.
+    Create shared AI infrastructure for Project_AIDE
+    and register all available agents.
     """
 
     # Shared infrastructure
@@ -26,13 +29,17 @@ def create_ai_runtime():
     )
     registry.register(main_agent)
 
-    # Independent Supervisor
+    # Supervisor Agent
     supervisor = SupervisorAgent(
         registry=registry,
         task_manager=task_manager,
         message_bus=message_bus,
     )
     registry.register(supervisor)
+
+    # Inventory Agent
+    inventory_agent = InventoryAgent()
+    registry.register(inventory_agent)
 
     # Background monitoring
     monitoring_engine = MonitoringEngine(
@@ -46,5 +53,6 @@ def create_ai_runtime():
         "message_bus": message_bus,
         "main_agent": main_agent,
         "supervisor": supervisor,
+        "inventory_agent": inventory_agent,
         "monitoring_engine": monitoring_engine,
     }

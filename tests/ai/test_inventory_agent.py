@@ -6,11 +6,34 @@ import pytest
 from app.ai.agents.inventory_agent import InventoryAgent
 
 
+# --------------------------------------------------
+# Connection tracking
+# --------------------------------------------------
+
+class TrackingConnection(sqlite3.Connection):
+    """SQLite connection that tracks close calls."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.close_calls = 0
+
+    def close(self):
+        self.close_calls += 1
+        super().close()
+
+
+# --------------------------------------------------
+# Test database fixture
+# --------------------------------------------------
+
 @pytest.fixture
 def inventory_agent():
     """Create an isolated in-memory inventory database."""
 
-    connection = sqlite3.connect(":memory:")
+    connection = sqlite3.connect(
+        ":memory:",
+        factory=TrackingConnection,
+    )
     connection.row_factory = sqlite3.Row
 
     connection.execute("""
@@ -54,8 +77,12 @@ def inventory_agent():
     # Insert products
     connection.executemany("""
         INSERT INTO products (
-            id, sku, name, stock_unit_id,
-            purchase_cost_paise, is_active
+            id,
+            sku,
+            name,
+            stock_unit_id,
+            purchase_cost_paise,
+            is_active
         )
         VALUES (?, ?, ?, ?, ?, ?)
     """, [
@@ -67,7 +94,9 @@ def inventory_agent():
     # Insert stock movements for Metal Box
     connection.executemany("""
         INSERT INTO stock_movements (
-            product_id, movement_type, quantity
+            product_id,
+            movement_type,
+            quantity
         )
         VALUES (?, ?, ?)
     """, [
@@ -86,8 +115,14 @@ def inventory_agent():
 
     yield agent
 
-    connection.close()
+    # Close only if the agent has not already closed it.
+    if connection.close_calls == 0:
+        connection.close()
 
+
+# --------------------------------------------------
+# Agent initialization tests
+# --------------------------------------------------
 
 def test_inventory_agent_initialization(inventory_agent):
     assert inventory_agent.agent_id == "inventory_agent"
@@ -95,11 +130,16 @@ def test_inventory_agent_initialization(inventory_agent):
     assert inventory_agent.department == "Inventory"
 
 
+# --------------------------------------------------
+# Inventory retrieval tests
+# --------------------------------------------------
+
 def test_get_inventory_returns_active_products(inventory_agent):
     result = inventory_agent.get_inventory()
 
     assert result["total_products"] == 2
     assert len(result["inventory"]) == 2
+    assert result["negative_stock_products"] == 0
 
     product_names = [
         item["product_name"]
@@ -121,6 +161,7 @@ def test_get_inventory_calculates_available_stock(inventory_agent):
 
     # 100 - 20 + 5 - 3 - 2 = 80
     assert metal_box["available_stock"] == 80
+    assert metal_box["is_negative_stock"] == 0
 
 
 def test_get_inventory_calculates_stock_value(inventory_agent):
@@ -145,7 +186,59 @@ def test_get_inventory_handles_product_without_movements(inventory_agent):
 
     assert wire["available_stock"] == 0
     assert wire["stock_value_paise"] == 0
+    assert wire["is_negative_stock"] == 0
 
+
+def test_get_inventory_flags_negative_stock(inventory_agent):
+    connection = inventory_agent.connection_factory()
+
+    connection.execute("""
+        INSERT INTO stock_movements (
+            product_id,
+            movement_type,
+            quantity
+        )
+        VALUES (?, ?, ?)
+    """, (2, "SALE", 10))
+
+    connection.commit()
+
+    result = inventory_agent.get_inventory()
+
+    wire = next(
+        item for item in result["inventory"]
+        if item["product_id"] == 2
+    )
+
+    assert wire["available_stock"] == -10
+    assert wire["is_negative_stock"] == 1
+    assert result["negative_stock_products"] == 1
+
+
+def test_get_inventory_rejects_unknown_movement_type(inventory_agent):
+    connection = inventory_agent.connection_factory()
+
+    connection.execute("""
+        INSERT INTO stock_movements (
+            product_id,
+            movement_type,
+            quantity
+        )
+        VALUES (?, ?, ?)
+    """, (1, "UNKNOWN_MOVEMENT", 10))
+
+    connection.commit()
+
+    with pytest.raises(
+        RuntimeError,
+        match="Unsupported stock movement type",
+    ):
+        inventory_agent.get_inventory()
+
+
+# --------------------------------------------------
+# Stock movement history tests
+# --------------------------------------------------
 
 def test_get_stock_movements_returns_history(inventory_agent):
     result = inventory_agent.get_stock_movements(1)
@@ -160,9 +253,30 @@ def test_get_stock_movements_returns_history(inventory_agent):
 
 
 def test_get_stock_movements_rejects_missing_product(inventory_agent):
-    with pytest.raises(ValueError, match="Product not found"):
+    with pytest.raises(
+        ValueError,
+        match="Product not found",
+    ):
         inventory_agent.get_stock_movements(999)
 
+
+def test_get_stock_movements_closes_connection_on_missing_product(
+    inventory_agent,
+):
+    connection = inventory_agent.connection_factory()
+
+    with pytest.raises(
+        ValueError,
+        match="Product not found",
+    ):
+        inventory_agent.get_stock_movements(999)
+
+    assert connection.close_calls == 1
+
+
+# --------------------------------------------------
+# Input validation tests
+# --------------------------------------------------
 
 @pytest.mark.parametrize("product_id", [
     0,
@@ -198,3 +312,62 @@ def test_process_rejects_non_dictionary_task(inventory_agent):
         match="Task must be a dictionary",
     ):
         inventory_agent.process("invalid task")
+
+
+# --------------------------------------------------
+# Connection cleanup tests
+# --------------------------------------------------
+
+def test_get_inventory_closes_connection(inventory_agent):
+    connection = inventory_agent.connection_factory()
+
+    inventory_agent.get_inventory()
+
+    assert connection.close_calls == 1
+
+
+def test_get_inventory_closes_connection_on_unknown_movement(
+    inventory_agent,
+):
+    connection = inventory_agent.connection_factory()
+
+    connection.execute("""
+        INSERT INTO stock_movements (
+            product_id,
+            movement_type,
+            quantity
+        )
+        VALUES (?, ?, ?)
+    """, (1, "UNKNOWN_MOVEMENT", 10))
+
+    connection.commit()
+
+    with pytest.raises(
+        RuntimeError,
+        match="Unsupported stock movement type",
+    ):
+        inventory_agent.get_inventory()
+
+    assert connection.close_calls == 1
+
+
+def test_get_inventory_closes_connection_on_database_error(
+    inventory_agent,
+):
+    connection = inventory_agent.connection_factory()
+
+    connection.execute("DROP TABLE stock_movements")
+    connection.commit()
+
+    with pytest.raises(sqlite3.OperationalError):
+        inventory_agent.get_inventory()
+
+    assert connection.close_calls == 1
+def test_get_stock_movements_closes_connection(
+    inventory_agent,
+):
+    connection = inventory_agent.connection_factory()
+
+    inventory_agent.get_stock_movements(1)
+
+    assert connection.close_calls == 1
