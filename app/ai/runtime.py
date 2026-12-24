@@ -1,5 +1,6 @@
 
 from app.ai.core.agent_registry import AgentRegistry
+from app.ai.core.agent_authorization import AgentAuthorization
 from app.ai.core.task_manager import TaskManager
 from app.ai.communication.message_bus import MessageBus
 
@@ -19,12 +20,21 @@ def create_ai_runtime():
     and register all available agents.
     """
 
-    # Shared infrastructure
     registry = AgentRegistry()
-    task_manager = TaskManager(registry)
-    message_bus = MessageBus(registry)
 
-    # Main Agent
+    # One central authorization policy shared by infrastructure.
+    authorization = AgentAuthorization(registry)
+
+    task_manager = TaskManager(
+        registry,
+        authorization,
+    )
+
+    message_bus = MessageBus(
+        registry,
+        authorization,
+    )
+
     main_agent = MainAgent(
         registry=registry,
         task_manager=task_manager,
@@ -32,7 +42,6 @@ def create_ai_runtime():
     )
     registry.register(main_agent)
 
-    # Supervisor Agent
     supervisor = SupervisorAgent(
         registry=registry,
         task_manager=task_manager,
@@ -40,23 +49,18 @@ def create_ai_runtime():
     )
     registry.register(supervisor)
 
-    # Inventory Agent
     inventory_agent = InventoryAgent()
     registry.register(inventory_agent)
 
-    # Purchase Agent
     purchase_agent = PurchaseAgent()
     registry.register(purchase_agent)
 
-    # Sales Agent
     sales_agent = SalesAgent()
     registry.register(sales_agent)
 
-    # Customer Agent
     customer_agent = CustomerAgent()
     registry.register(customer_agent)
 
-    # Background monitoring
     monitoring_engine = MonitoringEngine(
         supervisor=supervisor,
         interval_seconds=30,
@@ -64,6 +68,7 @@ def create_ai_runtime():
 
     return {
         "registry": registry,
+        "authorization": authorization,
         "task_manager": task_manager,
         "message_bus": message_bus,
         "main_agent": main_agent,

@@ -1,5 +1,6 @@
 
 from app.ai.core.agent_registry import AgentRegistry
+from app.ai.core.agent_authorization import AgentAuthorization
 from app.ai.core.task_manager import TaskManager
 from app.ai.communication.message_bus import MessageBus
 from app.ai.agents.main_agent import MainAgent
@@ -8,8 +9,10 @@ from app.ai.agents.supervisor_agent import SupervisorAgent
 
 def create_supervisor_system():
     registry = AgentRegistry()
-    task_manager = TaskManager(registry)
-    message_bus = MessageBus(registry)
+    authorization = AgentAuthorization(registry)
+
+    task_manager = TaskManager(registry, authorization)
+    message_bus = MessageBus(registry, authorization)
 
     main_agent = MainAgent(
         registry,
@@ -25,13 +28,17 @@ def create_supervisor_system():
     )
     registry.register(supervisor)
 
-    return registry, task_manager, message_bus, supervisor
+    return registry, task_manager, message_bus, supervisor, main_agent
 
 
 def test_critical_incident_alerts_main_agent(incident_db):
-    registry, task_manager, message_bus, supervisor = (
-        create_supervisor_system()
-    )
+    (
+        registry,
+        task_manager,
+        message_bus,
+        supervisor,
+        main_agent,
+    ) = create_supervisor_system()
 
     issues = [
         {
@@ -43,10 +50,9 @@ def test_critical_incident_alerts_main_agent(incident_db):
     ]
 
     incidents = supervisor.record_issues(issues)
-
     alert_sent = supervisor.escalate_issues(incidents)
 
-    messages = message_bus.receive("main_agent")
+    messages = message_bus.receive(main_agent)
 
     assert alert_sent is True
     assert len(messages) == 1
@@ -64,9 +70,13 @@ def test_critical_incident_alerts_main_agent(incident_db):
 
 
 def test_severity_escalation_alerts_main_agent(incident_db):
-    registry, task_manager, message_bus, supervisor = (
-        create_supervisor_system()
-    )
+    (
+        registry,
+        task_manager,
+        message_bus,
+        supervisor,
+        main_agent,
+    ) = create_supervisor_system()
 
     high_issue = {
         "type": "agent_error",
@@ -79,8 +89,7 @@ def test_severity_escalation_alerts_main_agent(incident_db):
 
     assert supervisor.escalate_issues(first) is True
 
-    # Read the first alert before checking the next one.
-    first_messages = message_bus.receive("main_agent")
+    first_messages = message_bus.receive(main_agent)
     assert len(first_messages) == 1
 
     critical_issue = {
@@ -95,7 +104,7 @@ def test_severity_escalation_alerts_main_agent(incident_db):
     assert second[0]["action"] == "severity_escalated"
     assert supervisor.escalate_issues(second) is True
 
-    second_messages = message_bus.receive("main_agent")
+    second_messages = message_bus.receive(main_agent)
 
     assert len(second_messages) == 1
 
@@ -106,9 +115,13 @@ def test_severity_escalation_alerts_main_agent(incident_db):
 
 
 def test_updated_incident_does_not_send_duplicate_alert(incident_db):
-    registry, task_manager, message_bus, supervisor = (
-        create_supervisor_system()
-    )
+    (
+        registry,
+        task_manager,
+        message_bus,
+        supervisor,
+        main_agent,
+    ) = create_supervisor_system()
 
     issue = {
         "type": "agent_error",
@@ -121,20 +134,22 @@ def test_updated_incident_does_not_send_duplicate_alert(incident_db):
 
     assert supervisor.escalate_issues(first) is True
 
-    message_bus.receive("main_agent")
+    message_bus.receive(main_agent)
 
     second = supervisor.record_issues([issue])
 
     assert second[0]["action"] == "updated"
     assert supervisor.escalate_issues(second) is False
 
-    assert message_bus.receive("main_agent") == []
+    assert message_bus.receive(main_agent) == []
 
 
 def test_escalation_without_main_agent(incident_db):
     registry = AgentRegistry()
-    task_manager = TaskManager(registry)
-    message_bus = MessageBus(registry)
+    authorization = AgentAuthorization(registry)
+
+    task_manager = TaskManager(registry, authorization)
+    message_bus = MessageBus(registry, authorization)
 
     supervisor = SupervisorAgent(
         registry,

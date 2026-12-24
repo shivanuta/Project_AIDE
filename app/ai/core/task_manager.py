@@ -8,6 +8,8 @@ from typing import Any
 from uuid import uuid4
 
 from app.ai.core.agent_registry import AgentRegistry
+from app.ai.core.agent_authorization import AgentAuthorization
+from app.ai.core.base_agent import BaseAgent
 
 
 def current_time():
@@ -20,6 +22,7 @@ class TaskRecord:
     agent_id: str
     description: str
     payload: dict[str, Any]
+    created_by: str
     status: str = "pending"
     result: dict[str, Any] | None = None
     error: str | None = None
@@ -34,7 +37,6 @@ class TaskRecord:
 
         if self.started_at:
             start = datetime.fromisoformat(self.started_at)
-
             end = (
                 datetime.fromisoformat(self.completed_at)
                 if self.completed_at
@@ -55,6 +57,7 @@ class TaskRecord:
             "agent_id": self.agent_id,
             "description": self.description,
             "payload": deepcopy(self.payload),
+            "created_by": self.created_by,
             "status": self.status,
             "result": deepcopy(self.result),
             "error": self.error,
@@ -69,11 +72,29 @@ class TaskRecord:
 
 class TaskManager:
 
-    def __init__(self, registry: AgentRegistry):
+    def __init__(
+        self,
+        registry: AgentRegistry,
+        authorization: AgentAuthorization,
+    ):
         if not isinstance(registry, AgentRegistry):
-            raise TypeError("TaskManager requires an AgentRegistry")
+            raise TypeError(
+                "TaskManager requires an AgentRegistry"
+            )
+
+        if not isinstance(authorization, AgentAuthorization):
+            raise TypeError(
+                "TaskManager requires an AgentAuthorization"
+            )
+
+        if authorization.registry is not registry:
+            raise ValueError(
+                "TaskManager and AgentAuthorization "
+                "must use the same registry"
+            )
 
         self.registry = registry
+        self.authorization = authorization
         self._tasks: dict[str, TaskRecord] = {}
         self._lock = RLock()
 
@@ -83,6 +104,8 @@ class TaskManager:
         description: str,
         payload: dict[str, Any],
         timeout_seconds: float = 300.0,
+        *,
+        actor: BaseAgent,
     ) -> TaskRecord:
 
         if not isinstance(agent_id, str) or not agent_id.strip():
@@ -104,8 +127,12 @@ class TaskManager:
                 "Task timeout must be a positive finite number"
             )
 
-        # Validate agent existence and isolate the stored payload.
+        agent_id = agent_id.strip()
+
+        # Verify identity and permission before creating a task.
+        self.authorization.require_permission(actor, "task.create")
         self.registry.get(agent_id)
+
         stored_payload = deepcopy(payload)
 
         task = TaskRecord(
@@ -113,6 +140,7 @@ class TaskManager:
             agent_id=agent_id,
             description=description.strip(),
             payload=stored_payload,
+            created_by=actor.agent_id,
             timeout_seconds=float(timeout_seconds),
         )
 
@@ -121,7 +149,12 @@ class TaskManager:
 
         return task
 
-    def execute_task(self, task_id: str) -> dict[str, Any]:
+    def execute_task(
+        self,
+        task_id: str,
+        *,
+        actor: BaseAgent,
+    ) -> dict[str, Any]:
 
         with self._lock:
             task = self._tasks.get(task_id)
@@ -129,16 +162,20 @@ class TaskManager:
             if task is None:
                 raise KeyError(f"Task not found: {task_id}")
 
+            # Authorization happens before changing task state.
+            self.authorization.require_task_execution(
+                actor,
+                task.agent_id,
+                task.created_by,
+            )
+
             if task.status != "pending":
                 raise ValueError(
                     f"Task cannot execute because its status is "
                     f"'{task.status}'"
                 )
 
-            # Resolve the agent before transitioning to running.
             agent = self.registry.get(task.agent_id)
-
-            # Isolate execution input from the stored task payload.
             execution_payload = deepcopy(task.payload)
 
             task.status = "running"
@@ -163,7 +200,12 @@ class TaskManager:
 
                 return task.to_dict()
 
-    def get_task(self, task_id: str) -> dict[str, Any]:
+    def get_task(
+        self,
+        task_id: str,
+        *,
+        actor: BaseAgent,
+    ) -> dict[str, Any]:
 
         with self._lock:
             task = self._tasks.get(task_id)
@@ -171,17 +213,38 @@ class TaskManager:
             if task is None:
                 raise KeyError(f"Task not found: {task_id}")
 
+            self._authorize_read(actor, task)
+
             return task.to_dict()
 
-    def list_tasks(self, status: str | None = None):
 
-        if status is not None and not isinstance(status, str):
-            raise ValueError("Task status must be a string or None")
+    def list_tasks(
+        self,
+        status: str | None = None,
+        *,
+        actor: BaseAgent,
+    ) -> list[dict[str, Any]]:
+
+        # Main Agent and Supervisor can see all tasks.
+        if self.authorization.has_permission(actor, "task.read_all"):
+            agent_id = None
+        else:
+            # Department agents can see only their own tasks.
+            self.authorization.require_permission(
+                actor, "task.read_own"
+            )
+            agent_id = actor.agent_id
 
         with self._lock:
             tasks = list(self._tasks.values())
 
-            if status:
+            if agent_id is not None:
+                tasks = [
+                    task for task in tasks
+                    if task.agent_id == agent_id
+                ]
+
+            if status is not None:
                 tasks = [
                     task for task in tasks
                     if task.status == status
@@ -189,7 +252,16 @@ class TaskManager:
 
             return [task.to_dict() for task in tasks]
 
-    def get_overdue_tasks(self):
+
+    def get_overdue_tasks(
+        self,
+        *,
+        actor: BaseAgent,
+    ) -> list[dict[str, Any]]:
+
+        self.authorization.require_permission(
+            actor, "task.read_overdue"
+        )
 
         with self._lock:
             return [
@@ -198,7 +270,14 @@ class TaskManager:
                 if (task_data := task.to_dict())["is_overdue"]
             ]
 
-    def count(self):
+    def _authorize_read(
+        self,
+        actor: BaseAgent,
+        task: TaskRecord,
+    ) -> None:
+        self.authorization.require_task_read(actor=actor, task_agent_id=task.agent_id,)
 
+    def count(self):
+        # Aggregate-only internal metric; no task data is exposed.
         with self._lock:
             return len(self._tasks)

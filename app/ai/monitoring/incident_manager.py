@@ -9,7 +9,15 @@ def utc_now():
     return datetime.now(timezone.utc).isoformat()
 
 
+def _authorize(actor, authorization, permission):
+    if authorization is None:
+        raise PermissionError("Incident authorization is required.")
+
+    authorization.require_permission(actor, permission)
+
+
 def initialize_incident_table():
+    """System-level database initialization."""
     connection = get_connection()
 
     try:
@@ -56,9 +64,24 @@ def record_incident(
     incident_type,
     description,
     severity="MEDIUM",
+    *,
+    actor,
+    authorization,
 ):
-    if not agent_id or not incident_type or not description:
+    _authorize(actor, authorization, "incident.record")
+
+    if (
+        not isinstance(agent_id, str)
+        or not agent_id.strip()
+        or not isinstance(incident_type, str)
+        or not incident_type.strip()
+        or not isinstance(description, str)
+        or not description.strip()
+    ):
         raise ValueError("Incident details cannot be empty.")
+
+    if not isinstance(severity, str):
+        raise ValueError("Invalid incident severity.")
 
     severity = severity.upper()
 
@@ -71,6 +94,10 @@ def record_incident(
 
     if severity not in severity_order:
         raise ValueError("Invalid incident severity.")
+
+    agent_id = agent_id.strip()
+    incident_type = incident_type.strip()
+    description = description.strip()
 
     connection = get_connection()
 
@@ -96,7 +123,6 @@ def record_incident(
                 > severity_order[previous_severity]
             )
 
-            # Never downgrade an unresolved incident.
             final_severity = (
                 severity if severity_escalated
                 else previous_severity
@@ -164,11 +190,21 @@ def record_incident(
         connection.close()
 
 
-def list_incidents(status=None):
+def list_incidents(
+    status=None,
+    *,
+    actor,
+    authorization,
+):
+    _authorize(actor, authorization, "incident.list")
+
     connection = get_connection()
 
     try:
-        if status:
+        if status is not None:
+            if not isinstance(status, str):
+                raise ValueError("Invalid incident status.")
+
             status = status.upper()
 
             if status not in (
@@ -198,8 +234,15 @@ def list_incidents(status=None):
         connection.close()
 
 
-def acknowledge_incident(incident_id):
-    if not incident_id:
+def acknowledge_incident(
+    incident_id,
+    *,
+    actor,
+    authorization,
+):
+    _authorize(actor, authorization, "incident.resolve")
+
+    if not isinstance(incident_id, str) or not incident_id.strip():
         raise ValueError("Incident ID cannot be empty.")
 
     connection = get_connection()
@@ -230,8 +273,15 @@ def acknowledge_incident(incident_id):
         connection.close()
 
 
-def resolve_incident(incident_id):
-    if not incident_id:
+def resolve_incident(
+    incident_id,
+    *,
+    actor,
+    authorization,
+):
+    _authorize(actor, authorization, "incident.resolve")
+
+    if not isinstance(incident_id, str) or not incident_id.strip():
         raise ValueError("Incident ID cannot be empty.")
 
     connection = get_connection()

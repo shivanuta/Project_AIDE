@@ -7,6 +7,8 @@ from typing import Any
 from uuid import uuid4
 
 from app.ai.core.agent_registry import AgentRegistry
+from app.ai.core.agent_authorization import AgentAuthorization
+from app.ai.core.base_agent import BaseAgent
 
 
 def current_time():
@@ -40,25 +42,37 @@ class AgentMessage:
 
 
 class MessageBus:
-    def __init__(self, registry: AgentRegistry):
+    def __init__(
+        self,
+        registry: AgentRegistry,
+        authorization: AgentAuthorization,
+    ):
         if not isinstance(registry, AgentRegistry):
             raise TypeError("MessageBus requires an AgentRegistry")
 
+        if not isinstance(authorization, AgentAuthorization):
+            raise TypeError(
+                "MessageBus requires an AgentAuthorization"
+            )
+
+        if authorization.registry is not registry:
+            raise ValueError(
+                "MessageBus and authorization must use the same registry"
+            )
+
         self.registry = registry
+        self.authorization = authorization
         self._messages: dict[str, AgentMessage] = {}
         self._lock = RLock()
 
     def send(
         self,
-        sender_id: str,
+        actor: BaseAgent,
         receiver_id: str,
         message_type: str,
         content: dict[str, Any],
         correlation_id: str | None = None,
     ) -> AgentMessage:
-
-        if not isinstance(sender_id, str) or not sender_id.strip():
-            raise ValueError("Sender ID cannot be empty")
 
         if not isinstance(receiver_id, str) or not receiver_id.strip():
             raise ValueError("Receiver ID cannot be empty")
@@ -80,12 +94,19 @@ class MessageBus:
                 "Correlation ID must be a non-empty string or None"
             )
 
-        sender_id = sender_id.strip()
         receiver_id = receiver_id.strip()
         message_type = message_type.strip()
 
-        # Verify both agents are registered.
-        self.registry.get(sender_id)
+        # Verify actor identity and message-sending permission.
+        self.authorization.require_message_send(
+            actor,
+            receiver_id,
+            message_type,
+        )
+
+        sender_id = actor.agent_id
+
+        # Verify receiver exists.
         self.registry.get(receiver_id)
 
         if sender_id == receiver_id:
@@ -105,26 +126,23 @@ class MessageBus:
         with self._lock:
             self._messages[message.message_id] = message
 
-        # Never expose the internally stored message object.
         return deepcopy(message)
 
     def receive(
         self,
-        agent_id: str,
+        actor: BaseAgent,
         unread_only: bool = True,
     ) -> list[dict[str, Any]]:
-
-        if not isinstance(agent_id, str) or not agent_id.strip():
-            raise ValueError("Agent ID cannot be empty")
 
         if not isinstance(unread_only, bool):
             raise ValueError("unread_only must be a boolean")
 
-        agent_id = agent_id.strip()
+        self.authorization.require_permission(
+            actor,
+            "message.read_own",
+        )
 
-        # Only registered agents can access their inbox.
-        self.registry.get(agent_id)
-
+        agent_id = actor.agent_id
         received_messages = []
 
         with self._lock:
@@ -144,7 +162,17 @@ class MessageBus:
 
         return received_messages
 
-    def get_message(self, message_id: str) -> dict[str, Any]:
+    def get_message(
+        self,
+        message_id: str,
+        *,
+        actor: BaseAgent,
+    ) -> dict[str, Any]:
+
+        self.authorization.require_permission(
+            actor,
+            "message.read_own",
+        )
 
         with self._lock:
             message = self._messages.get(message_id)
@@ -152,15 +180,27 @@ class MessageBus:
             if message is None:
                 raise KeyError(f"Message not found: {message_id}")
 
+            if actor.agent_id not in {
+                message.sender_id,
+                message.receiver_id,
+            }:
+                raise PermissionError(
+                    "Agent cannot access another agent's message"
+                )
+
             return message.to_dict()
 
-    def history(self, agent_id: str) -> list[dict[str, Any]]:
+    def history(
+        self,
+        actor: BaseAgent,
+    ) -> list[dict[str, Any]]:
 
-        if not isinstance(agent_id, str) or not agent_id.strip():
-            raise ValueError("Agent ID cannot be empty")
+        self.authorization.require_permission(
+            actor,
+            "message.read_own",
+        )
 
-        agent_id = agent_id.strip()
-        self.registry.get(agent_id)
+        agent_id = actor.agent_id
 
         with self._lock:
             return [
@@ -173,5 +213,6 @@ class MessageBus:
             ]
 
     def count(self):
+        # Aggregate internal metric; does not expose message content.
         with self._lock:
             return len(self._messages)

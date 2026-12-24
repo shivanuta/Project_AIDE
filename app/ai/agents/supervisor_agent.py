@@ -37,10 +37,13 @@ class SupervisorAgent(BaseAgent):
         self.registry = registry
         self.task_manager = task_manager
         self.message_bus = message_bus
+        self.authorization = task_manager.authorization
 
-    # --------------------------------------------------
-    # AGENT MONITORING
-    # --------------------------------------------------
+        if self.authorization.registry is not registry:
+            raise ValueError(
+                "SupervisorAgent and authorization must "
+                "use the same registry"
+            )
 
     def check_agents(self):
         agents = self.registry.list_agents()
@@ -49,7 +52,6 @@ class SupervisorAgent(BaseAgent):
         monitored_agents = []
 
         for agent in agents:
-
             if agent["agent_id"] == self.agent_id:
                 continue
 
@@ -65,7 +67,6 @@ class SupervisorAgent(BaseAgent):
                 })
 
             if agent["status"] == "working":
-
                 duration = agent.get(
                     "active_duration_seconds"
                 )
@@ -106,20 +107,16 @@ class SupervisorAgent(BaseAgent):
             "issues": issues,
         }
 
-    # --------------------------------------------------
-    # TASK MONITORING
-    # --------------------------------------------------
-
     def check_tasks(self):
-        tasks = self.task_manager.list_tasks()
+        tasks = self.task_manager.list_tasks(actor=self)
 
         failed_tasks = [
             task for task in tasks
             if task["status"] == "failed"
         ]
 
-        overdue_tasks = (
-            self.task_manager.get_overdue_tasks()
+        overdue_tasks = self.task_manager.get_overdue_tasks(
+            actor=self
         )
 
         return {
@@ -130,15 +127,10 @@ class SupervisorAgent(BaseAgent):
             "overdue_count": len(overdue_tasks),
         }
 
-    # --------------------------------------------------
-    # INCIDENT MANAGEMENT
-    # --------------------------------------------------
-
     def record_issues(self, issues):
         recorded = []
 
         for issue in issues:
-
             issue_type = issue["type"]
 
             agent_id = issue.get(
@@ -151,27 +143,20 @@ class SupervisorAgent(BaseAgent):
                 or issue_type
             )
 
-            # Group agent overdue and stuck states
-            # into the same incident.
             if issue_type in (
                 "agent_overdue",
                 "agent_stuck",
             ):
                 incident_type = "agent_execution_time"
-
             else:
                 incident_type = issue_type
 
-            # Each overdue task gets its own incident.
             if issue_type == "task_overdue":
                 incident_type = (
                     f"task_overdue:{issue['task_id']}"
                 )
 
-            # Avoid duplicate records for an agent
-            # and its associated failed task.
             if issue_type == "task_failure":
-
                 matching_agent_error = any(
                     item.get("agent_id") == agent_id
                     and item["type"] == "agent_error"
@@ -194,6 +179,8 @@ class SupervisorAgent(BaseAgent):
                 incident_type=incident_type,
                 description=description,
                 severity=severity,
+                actor=self,
+                authorization=self.authorization,
             )
 
             recorded.append({
@@ -204,41 +191,43 @@ class SupervisorAgent(BaseAgent):
 
         return recorded
 
-    # --------------------------------------------------
-    # AUTOMATIC INCIDENT RESOLUTION
-    # --------------------------------------------------
-
     def resolve_completed_task_incidents(self):
         resolved = []
 
         active_incidents = (
-            list_incidents(status="OPEN")
-            + list_incidents(status="ACKNOWLEDGED")
+            list_incidents(
+                status="OPEN",
+                actor=self,
+                authorization=self.authorization,
+            )
+            + list_incidents(
+                status="ACKNOWLEDGED",
+                actor=self,
+                authorization=self.authorization,
+            )
         )
 
         for incident in active_incidents:
-
             incident_type = incident["incident_type"]
 
-            if not incident_type.startswith(
-                "task_overdue:"
-            ):
+            if not incident_type.startswith("task_overdue:"):
                 continue
 
             task_id = incident_type.split(":", 1)[1]
 
             try:
-                task = self.task_manager.get_task(task_id)
-
+                task = self.task_manager.get_task(
+                    task_id,
+                    actor=self,
+                )
             except KeyError:
-                # Keep the incident open if task history
-                # is unavailable.
                 continue
 
             if task["status"] != "running":
-
                 result = resolve_incident(
-                    incident["incident_id"]
+                    incident["incident_id"],
+                    actor=self,
+                    authorization=self.authorization,
                 )
 
                 if result:
@@ -251,12 +240,7 @@ class SupervisorAgent(BaseAgent):
 
         return resolved
 
-    # --------------------------------------------------
-    # ALERT MAIN AGENT
-    # --------------------------------------------------
-
     def escalate_issues(self, recorded_incidents):
-
         alerts = [
             item
             for item in recorded_incidents
@@ -269,23 +253,17 @@ class SupervisorAgent(BaseAgent):
         if not alerts:
             return False
 
-        # AgentRegistry.get() raises KeyError when
-        # the requested agent is not registered.
         try:
-            main_agent = self.registry.get("main_agent")
+            self.registry.get("main_agent")
         except KeyError:
             return False
 
-        if main_agent is None:
-            return False
-
         self.message_bus.send(
-            sender_id=self.agent_id,
+            actor=self,
             receiver_id="main_agent",
             message_type="supervisor_alert",
             content={
                 "issue_count": len(alerts),
-
                 "issues": [
                     {
                         "incident_id": item["incident_id"],
@@ -294,7 +272,6 @@ class SupervisorAgent(BaseAgent):
                     }
                     for item in alerts
                 ],
-
                 "reported_at": datetime.now(
                     timezone.utc
                 ).isoformat(),
@@ -303,22 +280,12 @@ class SupervisorAgent(BaseAgent):
 
         return True
 
-    # --------------------------------------------------
-    # SUPERVISOR MAIN PROCESS
-    # --------------------------------------------------
-
     def process(self, task: dict) -> dict:
-
-        # Step 1: Check all registered agents.
         agent_report = self.check_agents()
-
-        # Step 2: Check all tasks.
         task_report = self.check_tasks()
 
-        # Step 3: Combine detected issues.
         issues = (
             agent_report["issues"]
-
             + [
                 {
                     "type": "task_failure",
@@ -329,13 +296,11 @@ class SupervisorAgent(BaseAgent):
                 }
                 for item in task_report["failed_tasks"]
             ]
-
             + [
                 {
                     "type": "task_overdue",
                     "task_id": item["task_id"],
                     "agent_id": item["agent_id"],
-
                     "message": (
                         f"Task exceeded its configured timeout. "
                         f"Duration: "
@@ -343,7 +308,6 @@ class SupervisorAgent(BaseAgent):
                         f"Timeout: "
                         f"{item['timeout_seconds']} seconds."
                     ),
-
                     "severity": (
                         "CRITICAL"
                         if item["duration_seconds"]
@@ -355,21 +319,13 @@ class SupervisorAgent(BaseAgent):
             ]
         )
 
-        # Step 4: Record detected incidents.
         incidents = self.record_issues(issues)
+        alert_sent = self.escalate_issues(incidents)
 
-        # Step 5: Escalate important incidents.
-        alert_sent = self.escalate_issues(
-            incidents
-        )
-
-        # Step 6: Resolve completed task incidents.
         resolved_incidents = (
             self.resolve_completed_task_incidents()
         )
 
-        # Step 7: Remove completed-task overdue issues
-        # from the current health report.
         resolved_task_ids = {
             item["task_id"]
             for item in resolved_incidents
@@ -385,7 +341,6 @@ class SupervisorAgent(BaseAgent):
                 )
             ]
 
-        # Step 8: Determine overall health.
         critical_count = sum(
             1
             for issue in issues
@@ -400,25 +355,16 @@ class SupervisorAgent(BaseAgent):
             else "healthy"
         )
 
-        # Step 9: Return consolidated report.
         return {
             "supervisor": self.name,
-
             "checked_at": datetime.now(
                 timezone.utc
             ).isoformat(),
-
             "health_status": health_status,
-
             "agent_report": agent_report,
-
             "task_report": task_report,
-
             "issues": issues,
-
             "incidents_recorded": incidents,
-
             "alert_sent": alert_sent,
-
             "resolved_incidents": resolved_incidents,
         }

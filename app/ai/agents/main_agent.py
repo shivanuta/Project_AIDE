@@ -1,3 +1,4 @@
+
 from app.ai.core.base_agent import BaseAgent
 
 
@@ -17,6 +18,7 @@ class MainAgent(BaseAgent):
                 "report_results",
             ],
         )
+
         self.registry = registry
         self.task_manager = task_manager
         self.message_bus = message_bus
@@ -33,8 +35,6 @@ class MainAgent(BaseAgent):
 
     def delegate_task(self, agent_id, description, payload):
 
-        # Retrieve the department agent.
-        # Convert missing-agent KeyError into ValueError.
         try:
             department_agent = self.registry.get(agent_id)
         except KeyError as error:
@@ -42,24 +42,24 @@ class MainAgent(BaseAgent):
                 f"Agent not found: {agent_id}"
             ) from error
 
-        # Prevent Main Agent from delegating to itself.
         if agent_id == self.agent_id:
             raise ValueError(
                 "Main Agent cannot delegate to itself."
             )
 
-        # Create department task.
+        # Create task with verified Main Agent identity.
         task = self.task_manager.create_task(
             agent_id=agent_id,
             description=description,
             payload=payload,
+            actor=self,
         )
 
         task_id = self._to_dict(task)["task_id"]
 
-        # Send task assignment message.
+        # Send authorized task assignment.
         self.message_bus.send(
-            sender_id=self.agent_id,
+            actor=self,
             receiver_id=agent_id,
             message_type="task_assignment",
             content={
@@ -70,29 +70,21 @@ class MainAgent(BaseAgent):
             correlation_id=task_id,
         )
 
-        # Execute department task.
-        execution = self.task_manager.execute_task(task_id)
-        execution_data = self._to_dict(execution)
-
-        # Send execution result back to Main Agent.
-        self.message_bus.send(
-            sender_id=agent_id,
-            receiver_id=self.agent_id,
-            message_type="task_result",
-            content={
-                "task_id": task_id,
-                "status": execution_data.get("status"),
-                "result": execution_data.get("result"),
-                "error": execution_data.get("error"),
-            },
-            correlation_id=task_id,
+        # Execute delegated task with verified identity.
+        execution = self.task_manager.execute_task(
+            task_id,
+            actor=self,
         )
 
-        # Return department execution report.
+        execution_data = self._to_dict(execution)
+
+        # TaskManager returns the actual execution result.
+        # Main Agent does not impersonate the department agent.
         return {
             "task_id": task_id,
             "agent_id": agent_id,
             "agent_name": department_agent.name,
+            "executed_by": agent_id,
             "status": execution_data.get("status"),
             "result": execution_data.get("result"),
             "error": execution_data.get("error"),
@@ -100,7 +92,6 @@ class MainAgent(BaseAgent):
 
     def process(self, task: dict) -> dict:
 
-        # Validate incoming request.
         if not isinstance(task, dict):
             raise ValueError(
                 "Main Agent expects a dictionary."
@@ -125,14 +116,12 @@ class MainAgent(BaseAgent):
                 "Task payload must be a dictionary."
             )
 
-        # Delegate task to the requested department agent.
         report = self.delegate_task(
             agent_id,
             description,
             payload,
         )
 
-        # Return final response.
         return {
             "request": description,
             "coordinator": self.name,
