@@ -228,3 +228,21 @@ def test_concurrent_registration():
 
     for agent in agents:
         assert registry.get(agent.agent_id) is agent
+def test_list_agents_returns_isolated_information():
+    registry = AgentRegistry()
+    registry.register(MockAgent())
+
+    agents = registry.list_agents()
+    agents[0]["capabilities"].append("delete")
+
+    current = registry.list_agents()
+
+    assert "delete" not in current[0]["capabilities"]
+
+
+@pytest.mark.parametrize("value", [None, 123, True, []])
+def test_find_by_department_rejects_invalid_type(value):
+    registry = AgentRegistry()
+
+    with pytest.raises(ValueError, match="Department must be a string"):
+        registry.find_by_department(value)

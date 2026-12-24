@@ -1,3 +1,5 @@
+
+from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from threading import RLock
@@ -29,16 +31,19 @@ class AgentMessage:
             "sender_id": self.sender_id,
             "receiver_id": self.receiver_id,
             "message_type": self.message_type,
-            "content": self.content,
+            "content": deepcopy(self.content),
             "correlation_id": self.correlation_id,
             "status": self.status,
             "created_at": self.created_at,
-            "read_at": self.read_at
+            "read_at": self.read_at,
         }
 
 
 class MessageBus:
     def __init__(self, registry: AgentRegistry):
+        if not isinstance(registry, AgentRegistry):
+            raise TypeError("MessageBus requires an AgentRegistry")
+
         self.registry = registry
         self._messages: dict[str, AgentMessage] = {}
         self._lock = RLock()
@@ -49,8 +54,35 @@ class MessageBus:
         receiver_id: str,
         message_type: str,
         content: dict[str, Any],
-        correlation_id: str | None = None
+        correlation_id: str | None = None,
     ) -> AgentMessage:
+
+        if not isinstance(sender_id, str) or not sender_id.strip():
+            raise ValueError("Sender ID cannot be empty")
+
+        if not isinstance(receiver_id, str) or not receiver_id.strip():
+            raise ValueError("Receiver ID cannot be empty")
+
+        if (
+            not isinstance(message_type, str)
+            or not message_type.strip()
+        ):
+            raise ValueError("Message type cannot be empty")
+
+        if not isinstance(content, dict):
+            raise ValueError("Message content must be a dictionary")
+
+        if correlation_id is not None and (
+            not isinstance(correlation_id, str)
+            or not correlation_id.strip()
+        ):
+            raise ValueError(
+                "Correlation ID must be a non-empty string or None"
+            )
+
+        sender_id = sender_id.strip()
+        receiver_id = receiver_id.strip()
+        message_type = message_type.strip()
 
         # Verify both agents are registered.
         self.registry.get(sender_id)
@@ -59,31 +91,36 @@ class MessageBus:
         if sender_id == receiver_id:
             raise ValueError("An agent cannot message itself")
 
-        if not message_type or not message_type.strip():
-            raise ValueError("Message type cannot be empty")
-
-        if not isinstance(content, dict):
-            raise ValueError("Message content must be a dictionary")
+        stored_content = deepcopy(content)
 
         message = AgentMessage(
             message_id=str(uuid4()),
             sender_id=sender_id,
             receiver_id=receiver_id,
             message_type=message_type,
-            content=content,
-            correlation_id=correlation_id
+            content=stored_content,
+            correlation_id=correlation_id,
         )
 
         with self._lock:
             self._messages[message.message_id] = message
 
-        return message
+        # Never expose the internally stored message object.
+        return deepcopy(message)
 
     def receive(
         self,
         agent_id: str,
-        unread_only: bool = True
+        unread_only: bool = True,
     ) -> list[dict[str, Any]]:
+
+        if not isinstance(agent_id, str) or not agent_id.strip():
+            raise ValueError("Agent ID cannot be empty")
+
+        if not isinstance(unread_only, bool):
+            raise ValueError("unread_only must be a boolean")
+
+        agent_id = agent_id.strip()
 
         # Only registered agents can access their inbox.
         self.registry.get(agent_id)
@@ -108,6 +145,7 @@ class MessageBus:
         return received_messages
 
     def get_message(self, message_id: str) -> dict[str, Any]:
+
         with self._lock:
             message = self._messages.get(message_id)
 
@@ -117,6 +155,11 @@ class MessageBus:
             return message.to_dict()
 
     def history(self, agent_id: str) -> list[dict[str, Any]]:
+
+        if not isinstance(agent_id, str) or not agent_id.strip():
+            raise ValueError("Agent ID cannot be empty")
+
+        agent_id = agent_id.strip()
         self.registry.get(agent_id)
 
         with self._lock:

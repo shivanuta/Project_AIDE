@@ -1,5 +1,6 @@
 
 from abc import ABC, abstractmethod
+from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
@@ -26,7 +27,7 @@ class AgentResult:
             "agent_id": self.agent_id,
             "status": self.status,
             "message": self.message,
-            "data": self.data,
+            "data": deepcopy(self.data),
             "error": self.error,
             "duration_ms": self.duration_ms,
             "completed_at": self.completed_at,
@@ -43,17 +44,37 @@ class BaseAgent(ABC):
         description: str,
         capabilities: list[str] | None = None,
     ):
-        if not agent_id.strip():
+        if not isinstance(agent_id, str) or not agent_id.strip():
             raise ValueError("Agent ID cannot be empty")
 
-        if not name.strip():
+        if not isinstance(name, str) or not name.strip():
             raise ValueError("Agent name cannot be empty")
 
-        self.agent_id = agent_id
-        self.name = name
-        self.department = department
-        self.description = description
-        self.capabilities = capabilities or []
+        if not isinstance(department, str):
+            raise ValueError("Agent department must be a string")
+
+        if not isinstance(description, str):
+            raise ValueError("Agent description must be a string")
+
+        if capabilities is None:
+            capabilities = []
+
+        if not isinstance(capabilities, list):
+            raise ValueError("Agent capabilities must be a list")
+
+        if any(
+            not isinstance(item, str) or not item.strip()
+            for item in capabilities
+        ):
+            raise ValueError(
+                "Agent capabilities must contain non-empty strings"
+            )
+
+        self.agent_id = agent_id.strip()
+        self.name = name.strip()
+        self.department = department.strip()
+        self.description = description.strip()
+        self.capabilities = list(capabilities)
 
         self.status = "idle"
         self.last_error = None
@@ -93,13 +114,14 @@ class BaseAgent(ABC):
             if not isinstance(task, dict):
                 raise ValueError("Task must be a dictionary")
 
-            result = self.process(task)
+            result = self.process(deepcopy(task))
 
             if not isinstance(result, dict):
                 raise TypeError(
                     "Agent process() must return a dictionary"
                 )
 
+            result = deepcopy(result)
             completed_at = utc_now()
 
             with self._state_lock:
@@ -157,7 +179,7 @@ class BaseAgent(ABC):
                 "name": self.name,
                 "department": self.department,
                 "description": self.description,
-                "capabilities": self.capabilities,
+                "capabilities": list(self.capabilities),
                 "status": self.status,
                 "last_error": self.last_error,
                 "last_active": self.last_active,

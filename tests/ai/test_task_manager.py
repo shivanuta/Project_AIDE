@@ -290,3 +290,103 @@ def test_task_count(task_system):
     manager.create_task("test_agent", "Task 2", {})
 
     assert manager.count() == 2
+@pytest.mark.parametrize("timeout", [float("nan"), float("inf"), -float("inf")])
+def test_create_task_rejects_non_finite_timeout(task_system, timeout):
+    registry, manager, agent = task_system
+
+    with pytest.raises(ValueError):
+        manager.create_task(
+            "test_agent",
+            "Invalid timeout",
+            {},
+            timeout_seconds=timeout,
+        )
+
+
+def test_create_task_payload_is_isolated(task_system):
+    registry, manager, agent = task_system
+
+    payload = {"details": {"quantity": 10}}
+
+    task = manager.create_task(
+        "test_agent",
+        "Payload isolation",
+        payload,
+    )
+
+    payload["details"]["quantity"] = 999
+
+    result = manager.execute_task(task.task_id)
+
+    assert result["result"]["data"]["received"]["details"]["quantity"] == 10
+
+
+def test_get_task_returns_isolated_snapshot(task_system):
+    registry, manager, agent = task_system
+
+    task = manager.create_task(
+        "test_agent",
+        "Snapshot isolation",
+        {"value": 100},
+    )
+
+    snapshot = manager.get_task(task.task_id)
+    snapshot["payload"]["value"] = 999
+
+    current = manager.get_task(task.task_id)
+
+    assert current["payload"]["value"] == 100
+@pytest.mark.parametrize(
+    "timeout",
+    [float("nan"), float("inf"), -float("inf")],
+)
+def test_create_task_rejects_non_finite_timeout(
+    task_system, timeout
+):
+    registry, manager, agent = task_system
+
+    with pytest.raises(ValueError):
+        manager.create_task(
+            "test_agent",
+            "Invalid timeout",
+            {},
+            timeout_seconds=timeout,
+        )
+
+
+def test_create_task_payload_is_isolated(task_system):
+    registry, manager, agent = task_system
+
+    payload = {"details": {"quantity": 10}}
+
+    task = manager.create_task(
+        "test_agent",
+        "Payload isolation",
+        payload,
+    )
+
+    payload["details"]["quantity"] = 999
+
+    result = manager.execute_task(task.task_id)
+
+    assert (
+        result["result"]["data"]["received"]["details"]["quantity"]
+        == 10
+    )
+
+
+def test_get_task_returns_isolated_snapshot(task_system):
+    registry, manager, agent = task_system
+
+    task = manager.create_task(
+        "test_agent",
+        "Snapshot isolation",
+        {"value": 100},
+    )
+
+    snapshot = manager.get_task(task.task_id)
+    snapshot["payload"]["value"] = 999
+
+    current = manager.get_task(task.task_id)
+
+    assert current["payload"]["value"] == 100

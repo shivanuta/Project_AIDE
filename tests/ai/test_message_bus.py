@@ -234,3 +234,158 @@ def test_concurrent_message_creation(message_system):
     assert len(messages) == 50
     assert bus.count() == 50
     assert len({message.message_id for message in messages}) == 50
+
+def test_send_message_content_is_isolated(message_system):
+    registry, bus = message_system
+
+    content = {"details": {"value": 100}}
+
+    message = bus.send(
+        "agent_a",
+        "agent_b",
+        "test",
+        content,
+    )
+
+    content["details"]["value"] = 999
+
+    stored = bus.get_message(message.message_id)
+
+    assert stored["content"]["details"]["value"] == 100
+
+
+def test_returned_message_content_is_isolated(message_system):
+    registry, bus = message_system
+
+    message = bus.send(
+        "agent_a",
+        "agent_b",
+        "test",
+        {"details": {"value": 100}},
+    )
+
+    message.content["details"]["value"] = 999
+
+    stored = bus.get_message(message.message_id)
+
+    assert stored["content"]["details"]["value"] == 100
+
+
+def test_received_message_content_is_isolated(message_system):
+    registry, bus = message_system
+
+    bus.send(
+        "agent_a",
+        "agent_b",
+        "test",
+        {"details": {"value": 100}},
+    )
+
+    received = bus.receive("agent_b")
+
+    received[0]["content"]["details"]["value"] = 999
+
+    history = bus.history("agent_b")
+
+    assert history[0]["content"]["details"]["value"] == 100
+
+
+@pytest.mark.parametrize("unread_only", [None, 123, "true", []])
+def test_receive_rejects_invalid_unread_only_type(
+    message_system, unread_only
+):
+    registry, bus = message_system
+
+    with pytest.raises(ValueError):
+        bus.receive("agent_b", unread_only=unread_only)
+
+
+@pytest.mark.parametrize("correlation_id", [123, True, [], {}])
+def test_send_rejects_invalid_correlation_id(
+    message_system, correlation_id
+):
+    registry, bus = message_system
+
+    with pytest.raises(ValueError):
+        bus.send(
+            "agent_a",
+            "agent_b",
+            "test",
+            {},
+            correlation_id=correlation_id,
+        )
+def test_send_message_content_is_isolated(message_system):
+    registry, bus = message_system
+
+    content = {"details": {"value": 100}}
+
+    message = bus.send(
+        "agent_a", "agent_b", "test", content
+    )
+
+    content["details"]["value"] = 999
+
+    stored = bus.get_message(message.message_id)
+
+    assert stored["content"]["details"]["value"] == 100
+
+
+def test_returned_message_content_is_isolated(message_system):
+    registry, bus = message_system
+
+    message = bus.send(
+        "agent_a",
+        "agent_b",
+        "test",
+        {"details": {"value": 100}},
+    )
+
+    message.content["details"]["value"] = 999
+
+    stored = bus.get_message(message.message_id)
+
+    assert stored["content"]["details"]["value"] == 100
+
+
+def test_received_message_content_is_isolated(message_system):
+    registry, bus = message_system
+
+    bus.send(
+        "agent_a",
+        "agent_b",
+        "test",
+        {"details": {"value": 100}},
+    )
+
+    received = bus.receive("agent_b")
+    received[0]["content"]["details"]["value"] = 999
+
+    history = bus.history("agent_b")
+
+    assert history[0]["content"]["details"]["value"] == 100
+
+
+@pytest.mark.parametrize("unread_only", [None, 123, "true", []])
+def test_receive_rejects_invalid_unread_only_type(
+    message_system, unread_only
+):
+    registry, bus = message_system
+
+    with pytest.raises(ValueError):
+        bus.receive("agent_b", unread_only=unread_only)
+
+
+@pytest.mark.parametrize("correlation_id", [123, True, [], {}])
+def test_send_rejects_invalid_correlation_id(
+    message_system, correlation_id
+):
+    registry, bus = message_system
+
+    with pytest.raises(ValueError):
+        bus.send(
+            "agent_a",
+            "agent_b",
+            "test",
+            {},
+            correlation_id=correlation_id,
+        )

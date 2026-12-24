@@ -1,6 +1,8 @@
 
+from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from math import isfinite
 from threading import RLock
 from typing import Any
 from uuid import uuid4
@@ -52,9 +54,9 @@ class TaskRecord:
             "task_id": self.task_id,
             "agent_id": self.agent_id,
             "description": self.description,
-            "payload": self.payload,
+            "payload": deepcopy(self.payload),
             "status": self.status,
-            "result": self.result,
+            "result": deepcopy(self.result),
             "error": self.error,
             "created_at": self.created_at,
             "started_at": self.started_at,
@@ -68,6 +70,9 @@ class TaskRecord:
 class TaskManager:
 
     def __init__(self, registry: AgentRegistry):
+        if not isinstance(registry, AgentRegistry):
+            raise TypeError("TaskManager requires an AgentRegistry")
+
         self.registry = registry
         self._tasks: dict[str, TaskRecord] = {}
         self._lock = RLock()
@@ -80,6 +85,9 @@ class TaskManager:
         timeout_seconds: float = 300.0,
     ) -> TaskRecord:
 
+        if not isinstance(agent_id, str) or not agent_id.strip():
+            raise ValueError("Agent ID cannot be empty")
+
         if not isinstance(description, str) or not description.strip():
             raise ValueError("Task description cannot be empty")
 
@@ -89,19 +97,22 @@ class TaskManager:
         if (
             isinstance(timeout_seconds, bool)
             or not isinstance(timeout_seconds, (int, float))
+            or not isfinite(timeout_seconds)
             or timeout_seconds <= 0
         ):
             raise ValueError(
-                "Task timeout must be a positive number"
+                "Task timeout must be a positive finite number"
             )
 
+        # Validate agent existence and isolate the stored payload.
         self.registry.get(agent_id)
+        stored_payload = deepcopy(payload)
 
         task = TaskRecord(
             task_id=str(uuid4()),
             agent_id=agent_id,
-            description=description,
-            payload=payload,
+            description=description.strip(),
+            payload=stored_payload,
             timeout_seconds=float(timeout_seconds),
         )
 
@@ -124,12 +135,17 @@ class TaskManager:
                     f"'{task.status}'"
                 )
 
+            # Resolve the agent before transitioning to running.
+            agent = self.registry.get(task.agent_id)
+
+            # Isolate execution input from the stored task payload.
+            execution_payload = deepcopy(task.payload)
+
             task.status = "running"
             task.started_at = current_time()
 
         try:
-            agent = self.registry.get(task.agent_id)
-            agent_result = agent.run(task.payload)
+            agent_result = agent.run(execution_payload)
 
             with self._lock:
                 task.result = agent_result.to_dict()
@@ -137,13 +153,15 @@ class TaskManager:
                 task.error = agent_result.error
                 task.completed_at = current_time()
 
+                return task.to_dict()
+
         except Exception as error:
             with self._lock:
                 task.status = "failed"
                 task.error = str(error)
                 task.completed_at = current_time()
 
-        return task.to_dict()
+                return task.to_dict()
 
     def get_task(self, task_id: str) -> dict[str, Any]:
 
@@ -156,6 +174,9 @@ class TaskManager:
             return task.to_dict()
 
     def list_tasks(self, status: str | None = None):
+
+        if status is not None and not isinstance(status, str):
+            raise ValueError("Task status must be a string or None")
 
         with self._lock:
             tasks = list(self._tasks.values())
@@ -171,15 +192,11 @@ class TaskManager:
     def get_overdue_tasks(self):
 
         with self._lock:
-            overdue_tasks = []
-
-            for task in self._tasks.values():
-                task_data = task.to_dict()
-
-                if task_data["is_overdue"]:
-                    overdue_tasks.append(task_data)
-
-            return overdue_tasks
+            return [
+                task_data
+                for task in self._tasks.values()
+                if (task_data := task.to_dict())["is_overdue"]
+            ]
 
     def count(self):
 

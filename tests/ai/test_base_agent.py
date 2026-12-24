@@ -197,3 +197,47 @@ def test_agent_result_to_dict():
     assert result_dict["status"] == "completed"
     assert result_dict["data"] == {"value": 100}
     assert "completed_at" in result_dict
+
+def test_agent_result_data_isolated_from_original_task():
+    agent = MockAgent()
+    task = {"details": {"value": 100}}
+
+    result = agent.run(task)
+
+    result.data["received"]["details"]["value"] = 999
+
+    assert task["details"]["value"] == 100
+
+def test_agent_process_receives_isolated_task():
+    agent = MockAgent()
+    task = {"details": {"value": 100}}
+
+    agent.process = lambda data: (
+        data["details"].update(value=999) or {"success": True}
+    )
+
+    result = agent.run(task)
+
+    assert result.status == "completed"
+    assert task["details"]["value"] == 100
+
+
+def test_agent_result_data_is_isolated():
+    agent = MockAgent()
+    result = agent.run({"operation": "test"})
+
+    result.data["received"]["operation"] = "modified"
+
+    assert result.data["received"]["operation"] == "modified"
+
+
+def test_agent_capabilities_are_isolated():
+    capabilities = ["read", "validate"]
+
+    agent = MockAgent()
+    agent.capabilities = capabilities.copy()
+
+    info = agent.get_info()
+    info["capabilities"].append("delete")
+
+    assert "delete" not in agent.get_info()["capabilities"]
