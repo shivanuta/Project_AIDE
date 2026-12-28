@@ -1,12 +1,16 @@
 
-from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from app.database import get_connection
+from fastapi import APIRouter, HTTPException, Depends
+from app.auth.dependencies import require_permission
 
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
-from typing import TypedDict
 import math
+import logging
+
+
+logger = logging.getLogger(__name__)
 
 
 router = APIRouter(
@@ -67,7 +71,7 @@ def round_paise(value):
 # GET ALL PURCHASES
 # -----------------------------
 
-@router.get("/")
+@router.get("/",dependencies=[Depends(require_permission("purchases.read"))],)
 def get_purchases():
 
     connection = get_connection()
@@ -102,7 +106,7 @@ def get_purchases():
 # CREATE PURCHASE
 # -----------------------------
 
-@router.post("/")
+@router.post("/",dependencies=[Depends(require_permission("purchases.manage"))],)
 def create_purchase(purchase: PurchaseCreate):
 
     connection = get_connection()
@@ -415,11 +419,12 @@ def create_purchase(purchase: PurchaseCreate):
         connection.rollback()
         raise
 
-    except Exception as e:
+    except Exception:
         connection.rollback()
+        logger.exception("Unexpected error while creating purchase")
         raise HTTPException(
             status_code=500,
-            detail=f"Purchase creation failed: {str(e)}"
+            detail="An unexpected error occurred while creating the purchase."
         )
 
     finally:
@@ -429,7 +434,7 @@ def create_purchase(purchase: PurchaseCreate):
 # ADD PURCHASE EXPENSES
 # -----------------------------
 
-@router.post("/{purchase_id}/expenses")
+@router.post("/{purchase_id}/expenses", dependencies=[Depends(require_permission("purchases.expenses.manage"))],)
 def add_purchase_expenses(
     purchase_id: int,
     payload: PurchaseExpensesCreate
@@ -735,11 +740,12 @@ def add_purchase_expenses(
         connection.rollback()
         raise
 
-    except Exception as e:
+    except Exception:
         connection.rollback()
+        logger.exception("Unexpected error while allocating purchase expenses")
         raise HTTPException(
             status_code=500,
-            detail=f"Expense allocation failed: {str(e)}"
+            detail="An unexpected error occurred while allocating purchase expenses."
         )
 
     finally:

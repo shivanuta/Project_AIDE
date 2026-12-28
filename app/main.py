@@ -13,7 +13,8 @@ from app.sales_routes import router as sales_router
 from app.customer_routes import router as customer_router
 from app.company_routes import router as company_router
 from app.ai_tools_routes import router as ai_tools_router
-
+from app.auth.models import initialize_auth_tables
+from app.auth.routes import router as auth_router
 from app.ai.runtime import create_ai_runtime
 from app.ai.monitoring.incident_manager import initialize_incident_table
 from app.ai.monitoring.supervisor_routes import (
@@ -25,6 +26,7 @@ from app.ai.monitoring.supervisor_routes import (
 async def lifespan(app: FastAPI):
     # Initialize the existing Vajraa database.
     initialize_database()
+    initialize_auth_tables()
     initialize_incident_table()
 
     # Create shared AI infrastructure.
@@ -62,6 +64,7 @@ app.include_router(sales_router)
 app.include_router(customer_router)
 app.include_router(company_router)
 app.include_router(ai_tools_router)
+app.include_router(auth_router)
 
 # Project_AIDE Supervisor API.
 app.include_router(supervisor_router)

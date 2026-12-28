@@ -1,16 +1,21 @@
-
+import logging
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 from typing import List
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Path as ApiPath
 from pydantic import BaseModel, Field
 
+from app.auth.dependencies import require_permission
 from app.database import get_connection
+
+
+logger = logging.getLogger(__name__)
+
 
 router = APIRouter(
     prefix="/sales",
-    tags=["Sales"]
+    tags=["Sales"],
 )
 
 
@@ -20,7 +25,7 @@ router = APIRouter(
 
 class SaleItemCreate(BaseModel):
     product_id: int = Field(gt=0)
-    quantity: Decimal = Field(gt=0)
+    quantity: Decimal = Field(gt=0, allow_inf_nan=False)
     discount_bps: int = Field(default=0, ge=0, le=10000)
 
 
@@ -28,8 +33,8 @@ class SaleCreate(BaseModel):
     invoice_number: str = Field(min_length=1, max_length=100)
     customer_id: int = Field(gt=0)
     invoice_date: date = Field(default_factory=date.today)
-    place_of_supply_state: str | None = None
-    items: List[SaleItemCreate] = Field(min_length=1)
+    place_of_supply_state: str | None = Field(default=None, max_length=100)
+    items: List[SaleItemCreate] = Field(min_length=1, max_length=500)
 
 
 # --------------------------------
@@ -40,7 +45,7 @@ def round_paise(value: Decimal) -> int:
     return int(
         value.quantize(
             Decimal("1"),
-            rounding=ROUND_HALF_UP
+            rounding=ROUND_HALF_UP,
         )
     )
 
@@ -53,27 +58,43 @@ def normalize_state(state: str) -> str:
 # CREATE SALES INVOICE
 # --------------------------------
 
-@router.post("/")
+@router.post(
+    "/",
+    dependencies=[Depends(require_permission("sales.create"))],
+)
 def create_sale(data: SaleCreate):
-
     connection = get_connection()
 
     try:
         cursor = connection.cursor()
 
-        # Start transaction to protect stock
+        # Serialize invoice creation and stock checks.
         cursor.execute("BEGIN IMMEDIATE")
 
-        # Prevent duplicate product entries
+        invoice_number = data.invoice_number.strip()
+
+        if not invoice_number:
+            raise HTTPException(
+                status_code=422,
+                detail="Invoice number cannot be empty",
+            )
+
+        if len(invoice_number) > 100:
+            raise HTTPException(
+                status_code=422,
+                detail="Invoice number cannot exceed 100 characters",
+            )
+
+        # Prevent duplicate product rows in one invoice.
         product_ids = [item.product_id for item in data.items]
 
         if len(product_ids) != len(set(product_ids)):
             raise HTTPException(
                 status_code=400,
-                detail="Duplicate products are not allowed in one invoice"
+                detail="Duplicate products are not allowed in one invoice",
             )
 
-        # Get customer details
+        # Validate customer.
         customer = cursor.execute("""
             SELECT id, name, state, pincode
             FROM customers
@@ -83,61 +104,63 @@ def create_sale(data: SaleCreate):
         if not customer:
             raise HTTPException(
                 status_code=404,
-                detail="Customer not found"
+                detail="Customer not found",
             )
 
-        # Get company state
+        # Read the configured company state.
         company = cursor.execute("""
             SELECT state
             FROM company_profile
             WHERE id = 1
         """).fetchone()
 
-        if not company or not company["state"]:
+        if not company or not company["state"] or not company["state"].strip():
             raise HTTPException(
                 status_code=400,
-                detail="Company state is not configured"
+                detail="Company state is not configured",
             )
 
-        # Determine place of supply
-        place_of_supply = (
+        # Determine place of supply.
+        supplied_state = (
             data.place_of_supply_state.strip()
-            if data.place_of_supply_state
-            else customer["state"]
+            if data.place_of_supply_state is not None
+            else (customer["state"] or "").strip()
         )
 
-        if not place_of_supply:
+        if not supplied_state:
             raise HTTPException(
                 status_code=400,
-                detail="Customer state or place of supply is required"
+                detail="Customer state or place of supply is required",
             )
 
-        if not place_of_supply.strip():
+        if len(supplied_state) > 100:
             raise HTTPException(
-                status_code=400,
-                detail="Place of supply cannot be empty"
+                status_code=422,
+                detail="Place of supply cannot exceed 100 characters",
             )
 
-        # Determine intra-state or inter-state supply
-        if normalize_state(company["state"]) == normalize_state(place_of_supply):
+        company_state = company["state"].strip()
+
+        # Determine intra-state or inter-state supply.
+        if normalize_state(company_state) == normalize_state(supplied_state):
             supply_type = "INTRA_STATE"
         else:
             supply_type = "INTER_STATE"
 
-        # Check duplicate invoice number
+        # Check invoice uniqueness case-insensitively.
         existing_invoice = cursor.execute("""
             SELECT id
             FROM sales
-            WHERE invoice_number = ?
-        """, (data.invoice_number.strip(),)).fetchone()
+            WHERE LOWER(invoice_number) = LOWER(?)
+        """, (invoice_number,)).fetchone()
 
         if existing_invoice:
             raise HTTPException(
-                status_code=400,
-                detail="Invoice number already exists"
+                status_code=409,
+                detail="Invoice number already exists",
             )
 
-        # Prepare invoice calculations
+        # Prepare invoice calculations.
         prepared_items = []
 
         subtotal_paise = 0
@@ -150,7 +173,6 @@ def create_sale(data: SaleCreate):
         grand_total_paise = 0
 
         for item in data.items:
-
             product = cursor.execute("""
                 SELECT
                     id,
@@ -164,21 +186,29 @@ def create_sale(data: SaleCreate):
                 WHERE id = ?
             """, (item.product_id,)).fetchone()
 
-            if not product or not product["is_active"]:
+            if not product or product["is_active"] != 1:
                 raise HTTPException(
                     status_code=404,
-                    detail=f"Active product not found: {item.product_id}"
+                    detail=f"Active product not found: {item.product_id}",
                 )
 
             selling_price = product["selling_price_paise"]
 
-            if selling_price <= 0:
+            if selling_price is None or selling_price <= 0:
                 raise HTTPException(
                     status_code=400,
-                    detail=f"Selling price not configured for {product['name']}"
+                    detail=f"Selling price not configured for {product['name']}",
                 )
 
-            # Check available stock
+            quantity = item.quantity
+
+            if not quantity.is_finite() or quantity <= 0:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Quantity must be a finite positive number",
+                )
+
+            # Check available stock while holding the write transaction.
             stock = cursor.execute("""
                 SELECT COALESCE(
                     SUM(
@@ -191,14 +221,14 @@ def create_sale(data: SaleCreate):
                             THEN -quantity
                             ELSE quantity
                         END
-                    ), 0
+                    ),
+                    0
                 ) AS available_stock
                 FROM stock_movements
                 WHERE product_id = ?
             """, (item.product_id,)).fetchone()
 
-            available_stock = Decimal(str(stock["available_stock"]))
-            quantity = item.quantity
+            available_stock = Decimal(str(stock["available_stock"] or 0))
 
             if quantity > available_stock:
                 raise HTTPException(
@@ -207,10 +237,10 @@ def create_sale(data: SaleCreate):
                         f"Insufficient stock for {product['name']}. "
                         f"Available: {available_stock}, "
                         f"Requested: {quantity}"
-                    )
+                    ),
                 )
 
-            # Calculate line amount
+            # Calculate line amount in paise.
             line_subtotal = round_paise(
                 Decimal(selling_price) * quantity
             )
@@ -229,7 +259,7 @@ def create_sale(data: SaleCreate):
                 / Decimal(10000)
             )
 
-            # Split GST based on place of supply
+            # Split GST based on place of supply.
             if supply_type == "INTRA_STATE":
                 cgst_amount = round_paise(
                     Decimal(gst_amount) / Decimal(2)
@@ -259,7 +289,7 @@ def create_sale(data: SaleCreate):
                 "cgst_paise": cgst_amount,
                 "sgst_paise": sgst_amount,
                 "igst_paise": igst_amount,
-                "total_amount_paise": line_total
+                "total_amount_paise": line_total,
             })
 
             subtotal_paise += line_subtotal
@@ -271,7 +301,7 @@ def create_sale(data: SaleCreate):
             igst_total_paise += igst_amount
             grand_total_paise += line_total
 
-        # Create invoice header
+        # Create invoice header.
         cursor.execute("""
             INSERT INTO sales (
                 invoice_number,
@@ -291,7 +321,7 @@ def create_sale(data: SaleCreate):
             )
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
-            data.invoice_number.strip(),
+            invoice_number,
             data.customer_id,
             data.invoice_date.isoformat(),
             subtotal_paise,
@@ -300,18 +330,17 @@ def create_sale(data: SaleCreate):
             gst_total_paise,
             grand_total_paise,
             "COMPLETED",
-            place_of_supply,
+            supplied_state,
             supply_type,
             cgst_total_paise,
             sgst_total_paise,
-            igst_total_paise
+            igst_total_paise,
         ))
 
         sale_id = cursor.lastrowid
 
-        # Save invoice items and deduct stock
+        # Save invoice items and deduct stock through stock movements.
         for item in prepared_items:
-
             cursor.execute("""
                 INSERT INTO sales_items (
                     sale_id,
@@ -350,10 +379,9 @@ def create_sale(data: SaleCreate):
                 item["total_amount_paise"],
                 item["cgst_paise"],
                 item["sgst_paise"],
-                item["igst_paise"]
+                item["igst_paise"],
             ))
 
-            # Record stock OUT movement
             cursor.execute("""
                 INSERT INTO stock_movements (
                     product_id,
@@ -370,20 +398,20 @@ def create_sale(data: SaleCreate):
                 item["quantity"],
                 "SALE",
                 sale_id,
-                f"Sales invoice {data.invoice_number}"
+                f"Sales invoice {invoice_number}",
             ))
 
-        # Commit invoice and stock movements together
+        # Commit invoice and stock movements together.
         connection.commit()
 
         return {
             "message": "Sales invoice created successfully",
             "sale_id": sale_id,
-            "invoice_number": data.invoice_number,
+            "invoice_number": invoice_number,
             "customer_name": customer["name"],
             "invoice_date": data.invoice_date.isoformat(),
-            "place_of_supply_state": place_of_supply,
-            "company_state": company["state"],
+            "place_of_supply_state": supplied_state,
+            "company_state": company_state,
             "supply_type": supply_type,
             "items": prepared_items,
             "subtotal_paise": subtotal_paise,
@@ -394,7 +422,7 @@ def create_sale(data: SaleCreate):
             "sgst_paise": sgst_total_paise,
             "igst_paise": igst_total_paise,
             "total_amount_paise": grand_total_paise,
-            "total_amount_rupees": grand_total_paise / 100
+            "total_amount_rupees": grand_total_paise / 100,
         }
 
     except HTTPException:
@@ -403,7 +431,11 @@ def create_sale(data: SaleCreate):
 
     except Exception:
         connection.rollback()
-        raise
+        logger.exception("Unexpected error while creating sales invoice")
+        raise HTTPException(
+            status_code=500,
+            detail="An unexpected error occurred while creating the sales invoice.",
+        )
 
     finally:
         connection.close()
@@ -413,9 +445,11 @@ def create_sale(data: SaleCreate):
 # GET ALL SALES INVOICES
 # --------------------------------
 
-@router.get("/")
+@router.get(
+    "/",
+    dependencies=[Depends(require_permission("sales.read"))],
+)
 def get_sales():
-
     connection = get_connection()
 
     try:
@@ -450,11 +484,18 @@ def get_sales():
             "sales": [
                 {
                     **dict(sale),
-                    "total_amount_rupees": sale["total_amount_paise"] / 100
+                    "total_amount_rupees": sale["total_amount_paise"] / 100,
                 }
                 for sale in sales
-            ]
+            ],
         }
+
+    except Exception:
+        logger.exception("Unexpected error while retrieving sales invoices")
+        raise HTTPException(
+            status_code=500,
+            detail="An unexpected error occurred while retrieving sales invoices.",
+        )
 
     finally:
         connection.close()
@@ -464,9 +505,11 @@ def get_sales():
 # GET SALES INVOICE BY ID
 # --------------------------------
 
-@router.get("/{sale_id}")
-def get_sale_by_id(sale_id: int):
-
+@router.get(
+    "/{sale_id}",
+    dependencies=[Depends(require_permission("sales.read"))],
+)
+def get_sale_by_id(sale_id: int = ApiPath(gt=0)):
     connection = get_connection()
 
     try:
@@ -489,7 +532,7 @@ def get_sale_by_id(sale_id: int):
         if not sale:
             raise HTTPException(
                 status_code=404,
-                detail="Sales invoice not found"
+                detail="Sales invoice not found",
             )
 
         items = cursor.execute("""
@@ -509,7 +552,7 @@ def get_sale_by_id(sale_id: int):
                 "cgst_rupees": sale["cgst_paise"] / 100,
                 "sgst_rupees": sale["sgst_paise"] / 100,
                 "igst_rupees": sale["igst_paise"] / 100,
-                "total_amount_rupees": sale["total_amount_paise"] / 100
+                "total_amount_rupees": sale["total_amount_paise"] / 100,
             },
             "items": [
                 {
@@ -519,11 +562,24 @@ def get_sale_by_id(sale_id: int):
                     "cgst_rupees": item["cgst_paise"] / 100,
                     "sgst_rupees": item["sgst_paise"] / 100,
                     "igst_rupees": item["igst_paise"] / 100,
-                    "total_amount_rupees": item["total_amount_paise"] / 100
+                    "total_amount_rupees": item["total_amount_paise"] / 100,
                 }
                 for item in items
-            ]
+            ],
         }
+
+    except HTTPException:
+        raise
+
+    except Exception:
+        logger.exception(
+            "Unexpected error while retrieving sales invoice sale_id=%s",
+            sale_id,
+        )
+        raise HTTPException(
+            status_code=500,
+            detail="An unexpected error occurred while retrieving the sales invoice.",
+        )
 
     finally:
         connection.close()

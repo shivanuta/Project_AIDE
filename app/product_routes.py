@@ -1,7 +1,12 @@
 
-from fastapi import APIRouter, HTTPException
+import logging
+
+from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel, Field
 from app.database import get_connection
+from app.auth.dependencies import require_permission
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(
     prefix="/products",
@@ -91,13 +96,16 @@ def calculate_selling_price(
         "selling_price_paise": selling_price_paise
     }
 
-@router.get("/")
+@router.get(
+    "/",
+    dependencies=[Depends(require_permission("products.read"))],
+)
 def get_products(
     search: str = None,
     brand: str = None,
     category_id: int = None,
     page: int = 1,
-    page_size: int = 20
+    page_size: int = 20,
 ):
 
     if page < 1:
@@ -199,12 +207,21 @@ def get_products(
 
 
 @router.post("/", status_code=201)
-def create_product(product: ProductCreate):
+def create_product(
+    product: ProductCreate,
+    current_user: dict = Depends(require_permission("products.manage"))
+):
 
     conn = get_connection()
 
     try:
         cursor = conn.cursor()
+
+        if product.target_margin_bps < product.minimum_margin_bps:
+            raise HTTPException(
+                status_code=400,
+                detail="Target margin cannot be lower than minimum margin"
+            )
 
         # 1. Check whether category exists
         cursor.execute(
@@ -308,8 +325,8 @@ def create_product(product: ProductCreate):
             new_price_paise=selling_price_paise,
             previous_mode=None,
             new_mode="AUTO",
-            change_reason="Initial automatic selling price",
-            changed_by="SYSTEM"
+            change_reason="Switched to automatic pricing",
+            changed_by=current_user["username"]
         )
 
         # 8. Commit transaction
@@ -333,12 +350,12 @@ def create_product(product: ProductCreate):
         conn.rollback()
         raise
 
-    except Exception as e:
+    except Exception:
         conn.rollback()
-
+        logger.exception("Unexpected error in product route")
         raise HTTPException(
             status_code=500,
-            detail=str(e)
+            detail="An internal error occurred while processing the product request"
         )
 
     finally:
@@ -406,7 +423,10 @@ def record_price_change(
         changed_by
     ))
 
-@router.get("/{product_id}")
+@router.get(
+    "/{product_id}",
+    dependencies=[Depends(require_permission("products.read"))]
+)
 def get_product_by_id(product_id: int):
 
     conn = get_connection()
@@ -466,7 +486,11 @@ def get_product_by_id(product_id: int):
         conn.close()
 
 @router.put("/{product_id}")
-def update_product(product_id: int, product: ProductUpdate):
+def update_product(
+    product_id: int,
+    product: ProductUpdate,
+    current_user: dict = Depends(require_permission("products.manage"))
+):
 
     conn = get_connection()
 
@@ -606,7 +630,7 @@ def update_product(product_id: int, product: ProductUpdate):
                 if pricing_mode == "AUTO"
                 else "Product updated - manual price retained"
             ),
-            changed_by="SYSTEM"
+            changed_by=current_user["username"]
         )
 
         # 11. Commit transaction
@@ -625,12 +649,12 @@ def update_product(product_id: int, product: ProductUpdate):
         conn.rollback()
         raise
 
-    except Exception as e:
+    except Exception:
         conn.rollback()
-
+        logger.exception("Unexpected error in product route")
         raise HTTPException(
             status_code=500,
-            detail=str(e)
+            detail="An internal error occurred while processing the product request"
         )
 
     finally:
@@ -639,7 +663,8 @@ def update_product(product_id: int, product: ProductUpdate):
 @router.put("/{product_id}/selling-price/manual")
 def update_manual_selling_price(
     product_id: int,
-    price_data: ManualSellingPriceUpdate
+    price_data: ManualSellingPriceUpdate,
+    current_user: dict = Depends(require_permission("pricing.manage"))
 ):
 
     conn = get_connection()
@@ -745,7 +770,7 @@ def update_manual_selling_price(
             previous_mode=previous_mode,
             new_mode="MANUAL",
             change_reason="Manual selling price updated",
-            changed_by="SYSTEM"
+            changed_by=current_user["username"]
         )
 
         # 10. Commit transaction
@@ -769,19 +794,22 @@ def update_manual_selling_price(
         conn.rollback()
         raise
 
-    except Exception as e:
+    except Exception:
         conn.rollback()
-
+        logger.exception("Unexpected error in product route")
         raise HTTPException(
             status_code=500,
-            detail=str(e)
+            detail="An internal error occurred while processing the product request"
         )
 
     finally:
         conn.close()
 
 @router.put("/{product_id}/selling-price/auto")
-def switch_to_auto_selling_price(product_id: int):
+def switch_to_auto_selling_price(
+    product_id: int,
+    current_user: dict = Depends(require_permission("pricing.manage"))
+):
 
     conn = get_connection()
 
@@ -865,8 +893,8 @@ def switch_to_auto_selling_price(product_id: int):
             new_price_paise=selling_price_paise,
             previous_mode=previous_mode,
             new_mode="AUTO",
-            reason="Switched to automatic pricing",
-            changed_by="SYSTEM"
+            change_reason="Switched to automatic pricing",
+            changed_by=current_user["username"]
         )
 
         conn.commit()
@@ -887,19 +915,22 @@ def switch_to_auto_selling_price(product_id: int):
         conn.rollback()
         raise
 
-    except Exception as e:
+    except Exception:
         conn.rollback()
-
+        logger.exception("Unexpected error in product route")
         raise HTTPException(
             status_code=500,
-            detail=str(e)
+            detail="An internal error occurred while processing the product request"
         )
 
     finally:
         conn.close()
 
 @router.delete("/{product_id}")
-def deactivate_product(product_id: int):
+def deactivate_product(
+    product_id: int,
+    current_user: dict = Depends(require_permission("products.manage"))
+):
 
     conn = get_connection()
 
@@ -936,13 +967,15 @@ def deactivate_product(product_id: int):
         }
 
     except HTTPException:
+        conn.rollback()
         raise
 
-    except Exception as e:
+    except Exception:
         conn.rollback()
+        logger.exception("Unexpected error in product route")
         raise HTTPException(
             status_code=500,
-            detail=str(e)
+            detail="An internal error occurred while processing the product request"
         )
 
     finally:

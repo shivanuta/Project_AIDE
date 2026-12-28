@@ -106,7 +106,34 @@ def initialize_database():
                 cursor.execute(
                     f"ALTER TABLE customers ADD COLUMN {column_name} {column_type}"
                 )
+        # Migration: enforce unique normalized GSTIN values.
+        # Empty and NULL GSTIN values remain allowed.
+        cursor.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS
+            idx_customers_gstin_normalized
+            ON customers (UPPER(TRIM(gstin)))
+            WHERE gstin IS NOT NULL
+              AND TRIM(gstin) != ''
+        """)
+                # Migration: enforce unique normalized supplier GSTIN values.
+        # Empty and NULL GSTIN values remain allowed.
+        cursor.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS
+            idx_suppliers_gstin_normalized
+            ON suppliers (UPPER(TRIM(gstin)))
+            WHERE gstin IS NOT NULL
+              AND TRIM(gstin) != ''
+        """)
 
+        # Migration: enforce unique normalized supplier PAN values.
+        # Empty and NULL PAN values remain allowed.
+        cursor.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS
+            idx_suppliers_pan_normalized
+            ON suppliers (UPPER(TRIM(pan)))
+            WHERE pan IS NOT NULL
+              AND TRIM(pan) != ''
+        """)
         # 5. Products
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS products (
