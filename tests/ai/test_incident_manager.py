@@ -1,6 +1,8 @@
 
 import pytest
+import threading
 
+from concurrent.futures import ThreadPoolExecutor
 from app.ai.core.agent_registry import AgentRegistry
 from app.ai.core.agent_authorization import AgentAuthorization
 from app.ai.core.task_manager import TaskManager
@@ -336,3 +338,37 @@ def test_incident_functions_require_explicit_actor_and_authorization():
 
     with pytest.raises(TypeError):
         resolve_incident("incident-id")
+def test_concurrent_duplicate_incidents_create_only_one(
+    incident_system,
+):
+    _, authorization, supervisor, _ = incident_system
+
+    workers = 8
+    barrier = threading.Barrier(workers)
+
+    def create_incident(_):
+        barrier.wait(timeout=5)
+
+        return record(
+            supervisor,
+            authorization,
+            agent_id="test_agent",
+            incident_type="concurrent_failure",
+            description="Concurrent failure detection",
+            severity="HIGH",
+        )
+
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        results = list(executor.map(create_incident, range(workers)))
+
+    incidents = listing(
+        supervisor,
+        authorization,
+        "OPEN",
+    )
+
+    assert len(incidents) == 1
+    assert len({
+        result["incident_id"] for result in results
+    }) == 1
+    assert incidents[0]["occurrence_count"] == workers

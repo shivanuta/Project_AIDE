@@ -1,5 +1,5 @@
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from app.database import get_connection
 from fastapi import APIRouter, HTTPException, Depends
 from app.auth.dependencies import require_permission
@@ -24,6 +24,9 @@ router = APIRouter(
 # -----------------------------
 
 class PurchaseItemCreate(BaseModel):
+    # Reject NaN and +/-Infinity for all float fields in this request model.
+    model_config = ConfigDict(allow_inf_nan=False)
+
     product_id: int = Field(gt=0)
     quantity: float = Field(gt=0)
     purchase_unit_id: int = Field(gt=0)

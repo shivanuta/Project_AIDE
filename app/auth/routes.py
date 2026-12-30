@@ -8,14 +8,12 @@ from app.auth.dependencies import (
     get_current_user,
     require_csrf,
 )
-from app.auth.security import generate_csrf_token, hash_token
 from app.auth.service import (
     authenticate_user,
     change_password,
     create_session,
     revoke_session,
 )
-from app.database import get_connection
 
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
@@ -123,44 +121,6 @@ def current_user_profile(
     current_user=Depends(get_current_user),
 ):
     return {"user": current_user}
-
-
-@router.get("/csrf")
-def refresh_csrf_token(
-    request: Request,
-    current_user=Depends(get_current_user),
-):
-    session_token = request.cookies.get(SESSION_COOKIE_NAME)
-    new_token = generate_csrf_token()
-
-    connection = get_connection()
-
-    try:
-        cursor = connection.execute(
-            """
-            UPDATE auth_sessions
-            SET csrf_token_hash = ?
-            WHERE token_hash = ?
-              AND revoked_at IS NULL
-            """,
-            (
-                hash_token(new_token),
-                hash_token(session_token),
-            ),
-        )
-
-        connection.commit()
-
-        if cursor.rowcount != 1:
-            raise HTTPException(
-                status_code=401,
-                detail="Session is no longer valid.",
-            )
-
-    finally:
-        connection.close()
-
-    return {"csrf_token": new_token}
 
 
 @router.post(

@@ -1,8 +1,11 @@
+
 from decimal import Decimal
-from fastapi import APIRouter, HTTPException
+
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from app.financial_calculations import calculate_sale_price
+from app.auth.dependencies import require_permission
 
 
 router = APIRouter(
@@ -19,8 +22,12 @@ class SellingPriceRequest(BaseModel):
 
 
 @router.post("/calculate-selling-price")
-def calculate_selling_price_api(request: SellingPriceRequest):
-
+def calculate_selling_price_api(
+    request: SellingPriceRequest,
+    current_user: dict = Depends(
+        require_permission("ai_tools.use")
+    )
+):
     try:
         result = calculate_sale_price(
             quantity=request.quantity,

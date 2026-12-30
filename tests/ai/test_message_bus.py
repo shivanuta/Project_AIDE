@@ -550,3 +550,46 @@ def test_authorization_registry_must_match():
 
     with pytest.raises(ValueError):
         MessageBus(registry_two, authorization)
+def test_get_message_rejects_unregistered_agent(
+    message_system,
+):
+    system = message_system
+
+    message = send_assignment(
+        system["bus"],
+        system["main"],
+    )
+
+    fake_agent = MockAgent("main_agent")
+
+    with pytest.raises(PermissionError):
+        system["bus"].get_message(
+            message.message_id,
+            actor=fake_agent,
+        )
+
+
+def test_message_history_does_not_expose_other_agents_messages(
+    message_system,
+):
+    system = message_system
+
+    send_assignment(
+        system["bus"],
+        system["main"],
+    )
+
+    send_alert(
+        system["bus"],
+        system["supervisor"],
+    )
+
+    inventory_history = system["bus"].history(
+        system["inventory"],
+    )
+
+    assert all(
+        message["sender_id"] == "inventory_agent"
+        or message["receiver_id"] == "inventory_agent"
+        for message in inventory_history
+    )

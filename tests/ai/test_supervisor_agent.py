@@ -1,10 +1,14 @@
 
+import threading
+
+from app.ai.core.base_agent import BaseAgent
 from app.ai.core.agent_registry import AgentRegistry
 from app.ai.core.agent_authorization import AgentAuthorization
 from app.ai.core.task_manager import TaskManager
 from app.ai.communication.message_bus import MessageBus
 from app.ai.agents.main_agent import MainAgent
 from app.ai.agents.supervisor_agent import SupervisorAgent
+from app.ai.monitoring.incident_manager import list_incidents
 
 
 def create_supervisor_system():
@@ -29,6 +33,32 @@ def create_supervisor_system():
     registry.register(supervisor)
 
     return registry, task_manager, message_bus, supervisor, main_agent
+
+
+class RecoverableTestAgent(BaseAgent):
+    def __init__(self):
+        super().__init__(
+            agent_id="recoverable_test_agent",
+            name="Recoverable Test Agent",
+            department="Testing",
+            description="Agent used to test incident recovery.",
+            capabilities=["test_recovery"],
+        )
+
+        self.should_fail = True
+        self.block_execution = False
+        self.started = threading.Event()
+        self.release = threading.Event()
+
+    def process(self, task: dict) -> dict:
+        if self.block_execution:
+            self.started.set()
+            self.release.wait(timeout=5)
+
+        if self.should_fail:
+            raise RuntimeError("Simulated agent failure")
+
+        return {"status": "recovered"}
 
 
 def test_critical_incident_alerts_main_agent(incident_db):
@@ -165,6 +195,221 @@ def test_escalation_without_main_agent(incident_db):
         "severity": "CRITICAL",
     }
 
-    incidents = supervisor.record_issues([issue])
+    incidents = supervisor.record_issues(issues=[issue])
 
     assert supervisor.escalate_issues(incidents) is False
+
+
+def test_agent_recovery_resolves_previous_error_incident(
+    incident_db,
+):
+    (
+        registry,
+        task_manager,
+        message_bus,
+        supervisor,
+        main_agent,
+    ) = create_supervisor_system()
+
+    agent = RecoverableTestAgent()
+    registry.register(agent)
+
+    failed_result = agent.run({})
+    assert failed_result.status == "failed"
+
+    issues = supervisor.check_agents()["issues"]
+    recorded = supervisor.record_issues(issues)
+
+    assert len(recorded) == 1
+
+    incident_id = recorded[0]["incident_id"]
+
+    agent.should_fail = False
+
+    recovered_result = agent.run({})
+    assert recovered_result.status == "completed"
+    assert agent.status == "idle"
+
+    resolved = supervisor.resolve_recovered_agent_incidents()
+
+    assert any(
+        item["incident_id"] == incident_id
+        for item in resolved
+    )
+
+    incidents = list_incidents(
+        actor=supervisor,
+        authorization=supervisor.authorization,
+    )
+
+    incident = next(
+        item for item in incidents
+        if item["incident_id"] == incident_id
+    )
+
+    assert incident["status"] == "RESOLVED"
+
+
+def test_agent_working_does_not_resolve_error_incident(
+    incident_db,
+):
+    (
+        registry,
+        task_manager,
+        message_bus,
+        supervisor,
+        main_agent,
+    ) = create_supervisor_system()
+
+    agent = RecoverableTestAgent()
+    registry.register(agent)
+
+    agent.run({})
+
+    issues = supervisor.check_agents()["issues"]
+    recorded = supervisor.record_issues(issues)
+
+    incident_id = recorded[0]["incident_id"]
+
+    agent.should_fail = False
+    agent.block_execution = True
+
+    worker = threading.Thread(
+        target=agent.run,
+        args=({},),
+    )
+
+    worker.start()
+
+    try:
+        assert agent.started.wait(timeout=2)
+        assert agent.status == "working"
+
+        resolved = supervisor.resolve_recovered_agent_incidents()
+
+        assert not any(
+            item["incident_id"] == incident_id
+            for item in resolved
+        )
+
+    finally:
+        agent.release.set()
+        worker.join(timeout=3)
+
+    assert not worker.is_alive()
+
+    incidents = list_incidents(
+        actor=supervisor,
+        authorization=supervisor.authorization,
+    )
+
+    incident = next(
+        item for item in incidents
+        if item["incident_id"] == incident_id
+    )
+
+    assert incident["status"] != "RESOLVED"
+
+
+def test_agent_still_in_error_does_not_resolve_incident(
+    incident_db,
+):
+    (
+        registry,
+        task_manager,
+        message_bus,
+        supervisor,
+        main_agent,
+    ) = create_supervisor_system()
+
+    agent = RecoverableTestAgent()
+    registry.register(agent)
+
+    agent.run({})
+
+    issues = supervisor.check_agents()["issues"]
+    recorded = supervisor.record_issues(issues)
+
+    incident_id = recorded[0]["incident_id"]
+
+    resolved = supervisor.resolve_recovered_agent_incidents()
+
+    assert not any(
+        item["incident_id"] == incident_id
+        for item in resolved
+    )
+
+    incidents = list_incidents(
+        actor=supervisor,
+        authorization=supervisor.authorization,
+    )
+
+    incident = next(
+        item for item in incidents
+        if item["incident_id"] == incident_id
+    )
+
+    assert incident["status"] == "OPEN"
+
+
+def test_supervisor_process_detects_failure_and_confirms_recovery(
+    incident_db,
+):
+    (
+        registry,
+        task_manager,
+        message_bus,
+        supervisor,
+        main_agent,
+    ) = create_supervisor_system()
+
+    agent = RecoverableTestAgent()
+    registry.register(agent)
+
+    # Cycle 1: Agent fails.
+    failed_result = agent.run({})
+    assert failed_result.status == "failed"
+
+    first_report = supervisor.run({})
+    first_data = first_report.to_dict()["data"]
+
+    assert first_data["health_status"] == "warning"
+    assert len(first_data["incidents_recorded"]) == 1
+    assert first_data["alert_sent"] is True
+
+    incident_id = (
+        first_data["incidents_recorded"][0]["incident_id"]
+    )
+
+    # Cycle 2: Agent successfully recovers.
+    agent.should_fail = False
+
+    recovered_result = agent.run({})
+    assert recovered_result.status == "completed"
+
+    second_report = supervisor.run({})
+    second_data = second_report.to_dict()["data"]
+
+    assert second_data["health_status"] == "healthy"
+    assert second_data["issues"] == []
+    assert second_data["alert_sent"] is False
+
+    resolved = second_data["resolved_incidents"]
+
+    assert any(
+        item["incident_id"] == incident_id
+        and item["status"] == "RESOLVED"
+        for item in resolved
+    )
+
+    incidents = list_incidents(
+        actor=supervisor,
+        authorization=supervisor.authorization,
+    )
+
+    incident = next(
+        item for item in incidents
+        if item["incident_id"] == incident_id
+    )
+
+    assert incident["status"] == "RESOLVED"

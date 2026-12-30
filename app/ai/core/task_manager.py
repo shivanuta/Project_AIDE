@@ -147,7 +147,7 @@ class TaskManager:
         with self._lock:
             self._tasks[task.task_id] = task
 
-        return task
+        return deepcopy(task)
 
     def execute_task(
         self,
@@ -185,7 +185,7 @@ class TaskManager:
             agent_result = agent.run(execution_payload)
 
             with self._lock:
-                task.result = agent_result.to_dict()
+                task.result = deepcopy(agent_result.to_dict())
                 task.status = agent_result.status
                 task.error = agent_result.error
                 task.completed_at = current_time()

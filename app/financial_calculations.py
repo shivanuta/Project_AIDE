@@ -1,4 +1,5 @@
-from decimal import Decimal, ROUND_HALF_UP, InvalidOperation
+
+from decimal import Decimal, ROUND_HALF_UP, DecimalException, InvalidOperation
 
 
 TWO_PLACES = Decimal("0.01")
@@ -17,7 +18,12 @@ def to_decimal(value, field_name):
 
 
 def money(value):
-    return value.quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+    try:
+        return value.quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+    except DecimalException:
+        raise ValueError(
+            "Amount exceeds supported calculation precision"
+        ) from None
 
 
 def calculate_sale_price(
@@ -52,27 +58,33 @@ def calculate_sale_price(
     if markup_rate < 0:
         raise ValueError("Markup rate cannot be negative")
 
-    # Purchase calculation
-    purchase_subtotal = money(quantity * purchase_price)
-    input_gst = money(purchase_subtotal * gst_rate / 100)
-    purchase_total = money(purchase_subtotal + input_gst)
+    try:
+        # Purchase calculation
+        purchase_subtotal = money(quantity * purchase_price)
+        input_gst = money(purchase_subtotal * gst_rate / 100)
+        purchase_total = money(purchase_subtotal + input_gst)
 
-    # Selling calculation
-    selling_price_per_unit = money(
-        purchase_price * (1 + markup_rate / 100)
-    )
+        # Selling calculation
+        selling_price_per_unit = money(
+            purchase_price * (1 + markup_rate / 100)
+        )
 
-    selling_subtotal = money(quantity * selling_price_per_unit)
-    output_gst = money(selling_subtotal * gst_rate / 100)
-    selling_total = money(selling_subtotal + output_gst)
+        selling_subtotal = money(quantity * selling_price_per_unit)
+        output_gst = money(selling_subtotal * gst_rate / 100)
+        selling_total = money(selling_subtotal + output_gst)
 
-    # Profit before GST
-    gross_profit = money(selling_subtotal - purchase_subtotal)
+        # Profit before GST
+        gross_profit = money(selling_subtotal - purchase_subtotal)
 
-    # Display-only unit price including GST
-    selling_price_including_gst = money(
-        selling_price_per_unit * (1 + gst_rate / 100)
-    )
+        # Display-only unit price including GST
+        selling_price_including_gst = money(
+            selling_price_per_unit * (1 + gst_rate / 100)
+        )
+
+    except DecimalException:
+        raise ValueError(
+            "Input values exceed supported calculation precision"
+        ) from None
 
     return {
         "quantity": str(quantity),

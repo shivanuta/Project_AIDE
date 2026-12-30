@@ -132,7 +132,12 @@ def add_stock_movement(product_id, quantity, movement_type="PURCHASE"):
     connection.close()
 
 
-def adjustment_payload(product_id, movement_type="ADJUSTMENT_IN", quantity=5, reason="Physical stock count"):
+def adjustment_payload(
+    product_id,
+    movement_type="ADJUSTMENT_IN",
+    quantity=5,
+    reason="Physical stock count",
+):
     return {
         "product_id": product_id,
         "movement_type": movement_type,
@@ -140,6 +145,10 @@ def adjustment_payload(product_id, movement_type="ADJUSTMENT_IN", quantity=5, re
         "reason": reason,
     }
 
+
+# --------------------------------------------------
+# Authentication and RBAC Tests
+# --------------------------------------------------
 
 def test_inventory_summary_requires_authentication(inventory_client):
     client = inventory_client["client"]
@@ -215,6 +224,66 @@ def test_stock_adjustment_requires_csrf(inventory_client):
 
     assert response.status_code == 403
 
+
+def test_inventory_adjustment_requires_authentication(inventory_client):
+    client = inventory_client["client"]
+
+    response = client.post(
+        "/inventory/adjustments",
+        json=adjustment_payload(
+            inventory_client["product_id"]
+        ),
+    )
+
+    assert response.status_code == 401
+
+
+@pytest.mark.parametrize("role", ["manager", "staff"])
+def test_manager_and_staff_can_adjust_stock(
+    inventory_client,
+    role,
+):
+    client = inventory_client["client"]
+    product_id = inventory_client["product_id"]
+    csrf = login(client, role)
+
+    response = client.post(
+        "/inventory/adjustments",
+        json=adjustment_payload(product_id),
+        headers={"X-CSRF-Token": csrf},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["available_stock"] == 5
+
+
+@pytest.mark.parametrize(
+    "role",
+    ["admin", "manager", "staff", "viewer"],
+)
+def test_all_roles_can_read_inventory_and_movements(
+    inventory_client,
+    role,
+):
+    client = inventory_client["client"]
+    product_id = inventory_client["product_id"]
+
+    add_stock_movement(product_id, 7)
+    login(client, role)
+
+    inventory_response = client.get("/inventory/")
+    movements_response = client.get(
+        f"/inventory/{product_id}/movements"
+    )
+
+    assert inventory_response.status_code == 200
+    assert movements_response.status_code == 200
+    assert movements_response.json()["total_movements"] == 1
+
+
+# --------------------------------------------------
+# Stock Adjustment Tests
+# --------------------------------------------------
 
 def test_admin_can_adjust_stock_in_and_update_inventory(inventory_client):
     client = inventory_client["client"]
@@ -297,6 +366,104 @@ def test_stock_adjustment_rejects_quantity_above_available_stock(inventory_clien
     assert count == 1
 
 
+def test_stock_adjustment_allows_exact_available_stock(inventory_client):
+    client = inventory_client["client"]
+    product_id = inventory_client["product_id"]
+    add_stock_movement(product_id, 5)
+    csrf = login(client, "admin")
+
+    response = client.post(
+        "/inventory/adjustments",
+        json=adjustment_payload(
+            product_id,
+            movement_type="ADJUSTMENT_OUT",
+            quantity=5,
+        ),
+        headers={"X-CSRF-Token": csrf},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["available_stock"] == 0
+
+
+@pytest.mark.parametrize("quantity", [0.5, 1.25])
+def test_stock_adjustment_accepts_fractional_quantities(
+    inventory_client,
+    quantity,
+):
+    client = inventory_client["client"]
+    product_id = inventory_client["product_id"]
+    csrf = login(client, "admin")
+
+    response = client.post(
+        "/inventory/adjustments",
+        json=adjustment_payload(
+            product_id,
+            quantity=quantity,
+        ),
+        headers={"X-CSRF-Token": csrf},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["available_stock"] == pytest.approx(quantity)
+
+
+# --------------------------------------------------
+# Quantity and Input Validation
+# --------------------------------------------------
+
+@pytest.mark.parametrize(
+    "quantity",
+    [
+        0,
+        -1,
+        "NaN",
+        "Infinity",
+        "-Infinity",
+    ],
+    ids=[
+        "zero",
+        "negative",
+        "nan",
+        "positive-infinity",
+        "negative-infinity",
+    ],
+)
+def test_stock_adjustment_rejects_invalid_quantities(
+    inventory_client,
+    quantity,
+):
+    client = inventory_client["client"]
+    csrf = login(client, "admin")
+
+    response = client.post(
+        "/inventory/adjustments",
+        json=adjustment_payload(
+            inventory_client["product_id"],
+            quantity=quantity,
+        ),
+        headers={"X-CSRF-Token": csrf},
+    )
+
+    assert response.status_code == 422
+
+
+def test_stock_adjustment_rejects_invalid_movement_type(inventory_client):
+    client = inventory_client["client"]
+    csrf = login(client, "admin")
+
+    response = client.post(
+        "/inventory/adjustments",
+        json=adjustment_payload(
+            inventory_client["product_id"],
+            movement_type="PURCHASE",
+        ),
+        headers={"X-CSRF-Token": csrf},
+    )
+
+    assert response.status_code == 422
+
+
 def test_stock_adjustment_rejects_whitespace_only_reason(inventory_client):
     client = inventory_client["client"]
     csrf = login(client, "admin")
@@ -313,19 +480,116 @@ def test_stock_adjustment_rejects_whitespace_only_reason(inventory_client):
     assert response.status_code == 422
 
 
+def test_stock_adjustment_rejects_reason_too_short_after_trimming(
+    inventory_client,
+):
+    client = inventory_client["client"]
+    csrf = login(client, "admin")
+
+    response = client.post(
+        "/inventory/adjustments",
+        json=adjustment_payload(
+            inventory_client["product_id"],
+            reason="  a  ",
+        ),
+        headers={"X-CSRF-Token": csrf},
+    )
+
+    assert response.status_code == 422
+
+
+# --------------------------------------------------
+# Product Validation
+# --------------------------------------------------
+
+def test_stock_adjustment_rejects_nonexistent_product(inventory_client):
+    client = inventory_client["client"]
+    csrf = login(client, "admin")
+
+    response = client.post(
+        "/inventory/adjustments",
+        json=adjustment_payload(999999),
+        headers={"X-CSRF-Token": csrf},
+    )
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Active product not found"
+
+
+def test_stock_adjustment_rejects_inactive_product(inventory_client):
+    client = inventory_client["client"]
+    product_id = inventory_client["product_id"]
+
+    connection = get_connection()
+    connection.execute(
+        "UPDATE products SET is_active = 0 WHERE id = ?",
+        (product_id,),
+    )
+    connection.commit()
+    connection.close()
+
+    csrf = login(client, "admin")
+
+    response = client.post(
+        "/inventory/adjustments",
+        json=adjustment_payload(product_id),
+        headers={"X-CSRF-Token": csrf},
+    )
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Active product not found"
+
+
+def test_stock_movements_return_404_for_nonexistent_product(inventory_client):
+    client = inventory_client["client"]
+    login(client, "viewer")
+
+    response = client.get("/inventory/999999/movements")
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Product not found"
+
+
+def test_inventory_summary_excludes_inactive_products(inventory_client):
+    client = inventory_client["client"]
+    product_id = inventory_client["product_id"]
+
+    connection = get_connection()
+    connection.execute(
+        "UPDATE products SET is_active = 0 WHERE id = ?",
+        (product_id,),
+    )
+    connection.commit()
+    connection.close()
+
+    login(client, "admin")
+
+    response = client.get("/inventory/")
+
+    assert response.status_code == 200
+    assert response.json()["total_products"] == 0
+    assert response.json()["inventory"] == []
+
+
+# --------------------------------------------------
+# Error Handling and Transaction Safety
+# --------------------------------------------------
+
 def test_stock_adjustment_does_not_expose_internal_errors(inventory_client):
     client = inventory_client["client"]
     product_id = inventory_client["product_id"]
     csrf = login(client, "admin")
 
     connection = get_connection()
-    connection.execute("""
+    connection.execute(
+        """
         CREATE TRIGGER test_inventory_adjustment_error
         BEFORE INSERT ON stock_movements
         BEGIN
             SELECT RAISE(ABORT, 'SENSITIVE_INVENTORY_DB_DETAIL');
         END;
-    """)
+        """
+    )
     connection.commit()
     connection.close()
 

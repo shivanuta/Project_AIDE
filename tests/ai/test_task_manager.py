@@ -535,3 +535,25 @@ def test_authorization_registry_must_match():
 
     with pytest.raises(ValueError):
         TaskManager(registry_two, authorization)
+def test_create_task_returns_isolated_record(task_system):
+    _, manager, _, main_agent = task_system
+
+    task = create_task(
+        manager,
+        main_agent,
+        "Record isolation",
+        {"value": 100},
+    )
+
+    task.status = "completed"
+    task.created_by = "fake_agent"
+    task.payload["value"] = 999
+
+    stored = manager.get_task(
+        task.task_id,
+        actor=main_agent,
+    )
+
+    assert stored["status"] == "pending"
+    assert stored["created_by"] == "main_agent"
+    assert stored["payload"]["value"] == 100

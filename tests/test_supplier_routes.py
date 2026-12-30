@@ -580,3 +580,186 @@ def test_database_unique_index_prevents_duplicate_gstin_on_update(
     assert response.json()["detail"] == (
         "A supplier with this GSTIN already exists"
     )
+
+@pytest.mark.parametrize(
+    "role",
+    ["admin"],
+)
+def test_admin_can_create_supplier(supplier_client, role):
+    client = supplier_client["client"]
+    csrf = login(client, role)
+
+    response = client.post(
+        "/suppliers/",
+        json=supplier_payload(),
+        headers={"X-CSRF-Token": csrf},
+    )
+
+    assert response.status_code == 201
+
+
+@pytest.mark.parametrize(
+    "role",
+    ["admin"],
+)
+def test_admin_can_update_supplier(supplier_client, role):
+    client = supplier_client["client"]
+    csrf = login(client, role)
+    headers = {"X-CSRF-Token": csrf}
+
+    created = client.post(
+        "/suppliers/",
+        json=supplier_payload(),
+        headers=headers,
+    )
+
+    assert created.status_code == 201
+    supplier_id = created.json()["supplier_id"]
+
+    payload = supplier_payload()
+    payload["name"] = "Admin Updated Supplier"
+
+    response = client.put(
+        f"/suppliers/{supplier_id}",
+        json=payload,
+        headers=headers,
+    )
+
+    assert response.status_code == 200
+
+
+@pytest.mark.parametrize(
+    "role",
+    ["staff", "viewer"],
+)
+def test_staff_and_viewer_cannot_update_supplier(
+    supplier_client,
+    role,
+):
+    client = supplier_client["client"]
+
+    manager_csrf = login(client, "manager")
+    created = client.post(
+        "/suppliers/",
+        json=supplier_payload(),
+        headers={"X-CSRF-Token": manager_csrf},
+    )
+
+    assert created.status_code == 201
+    supplier_id = created.json()["supplier_id"]
+
+    csrf = login(client, role)
+
+    response = client.put(
+        f"/suppliers/{supplier_id}",
+        json=supplier_payload(),
+        headers={"X-CSRF-Token": csrf},
+    )
+
+    assert response.status_code == 403
+
+
+@pytest.mark.parametrize(
+    "role",
+    ["staff", "viewer"],
+)
+def test_staff_and_viewer_cannot_delete_supplier(
+    supplier_client,
+    role,
+):
+    client = supplier_client["client"]
+
+    manager_csrf = login(client, "manager")
+    created = client.post(
+        "/suppliers/",
+        json=supplier_payload(),
+        headers={"X-CSRF-Token": manager_csrf},
+    )
+
+    assert created.status_code == 201
+    supplier_id = created.json()["supplier_id"]
+
+    csrf = login(client, role)
+
+    response = client.delete(
+        f"/suppliers/{supplier_id}",
+        headers={"X-CSRF-Token": csrf},
+    )
+
+    assert response.status_code == 403
+def test_supplier_detail_requires_authentication(supplier_client):
+    client = supplier_client["client"]
+
+    manager_csrf = login(client, "manager")
+
+    created = client.post(
+        "/suppliers/",
+        json=supplier_payload(),
+        headers={"X-CSRF-Token": manager_csrf},
+    )
+
+    assert created.status_code == 201
+    supplier_id = created.json()["supplier_id"]
+
+    client.cookies.clear()
+
+    response = client.get(f"/suppliers/{supplier_id}")
+
+    assert response.status_code == 401
+@pytest.mark.parametrize(
+    "role",
+    ["admin", "manager", "staff", "viewer"],
+)
+def test_all_roles_can_read_supplier_detail(
+    supplier_client,
+    role,
+):
+    client = supplier_client["client"]
+
+    manager_csrf = login(client, "manager")
+
+    created = client.post(
+        "/suppliers/",
+        json=supplier_payload(),
+        headers={"X-CSRF-Token": manager_csrf},
+    )
+
+    assert created.status_code == 201
+    supplier_id = created.json()["supplier_id"]
+
+    login(client, role)
+
+    response = client.get(f"/suppliers/{supplier_id}")
+
+    assert response.status_code == 200
+    assert response.json()["name"] == "Test Supplier"
+@pytest.mark.parametrize(
+    "role",
+    ["admin", "manager"],
+)
+def test_admin_and_manager_can_delete_supplier(
+    supplier_client,
+    role,
+):
+    client = supplier_client["client"]
+
+    manager_csrf = login(client, "manager")
+
+    created = client.post(
+        "/suppliers/",
+        json=supplier_payload(),
+        headers={"X-CSRF-Token": manager_csrf},
+    )
+
+    assert created.status_code == 201
+    supplier_id = created.json()["supplier_id"]
+
+    csrf = login(client, role)
+
+    response = client.delete(
+        f"/suppliers/{supplier_id}",
+        headers={"X-CSRF-Token": csrf},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["message"] == "Supplier deactivated successfully"

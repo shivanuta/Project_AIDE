@@ -4,7 +4,7 @@ import os
 from fastapi import Depends, HTTPException, Request, status
 
 from app.auth.service import get_session, verify_csrf_token
-from app.auth.security import ROLE_PERMISSIONS
+from app.auth.security import has_permission
 
 
 SESSION_COOKIE_NAME = "aide_session"
@@ -43,9 +43,8 @@ def require_permission(permission: str):
         current_user=Depends(get_current_user),
     ):
         role = current_user["role"]
-        permissions = ROLE_PERMISSIONS.get(role, set())
 
-        if "*" not in permissions and permission not in permissions:
+        if not has_permission(role, permission):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="You do not have permission to perform this action.",
@@ -70,6 +69,7 @@ def cookie_secure_enabled():
     return os.getenv("AIDE_COOKIE_SECURE", "false").lower() in {
         "1", "true", "yes"
     }
+
 
 def require_csrf(
     request: Request,

@@ -7,13 +7,17 @@ from app.ai.core.base_agent import BaseAgent, AgentResult
 
 
 class MockAgent(BaseAgent):
-    def __init__(self):
+    def __init__(self, capabilities=None):
         super().__init__(
             agent_id="test_agent",
             name="Test Agent",
             department="Testing",
             description="Agent used for unit testing.",
-            capabilities=["test", "validation"],
+            capabilities=(
+                ["test", "validation"]
+                if capabilities is None
+                else capabilities
+            ),
         )
 
     def process(self, task: dict) -> dict:
@@ -198,6 +202,7 @@ def test_agent_result_to_dict():
     assert result_dict["data"] == {"value": 100}
     assert "completed_at" in result_dict
 
+
 def test_agent_result_data_isolated_from_original_task():
     agent = MockAgent()
     task = {"details": {"value": 100}}
@@ -207,6 +212,7 @@ def test_agent_result_data_isolated_from_original_task():
     result.data["received"]["details"]["value"] = 999
 
     assert task["details"]["value"] == 100
+
 
 def test_agent_process_receives_isolated_task():
     agent = MockAgent()
@@ -234,10 +240,31 @@ def test_agent_result_data_is_isolated():
 def test_agent_capabilities_are_isolated():
     capabilities = ["read", "validate"]
 
-    agent = MockAgent()
-    agent.capabilities = capabilities.copy()
+    agent = MockAgent(capabilities=capabilities)
 
     info = agent.get_info()
     info["capabilities"].append("delete")
 
     assert "delete" not in agent.get_info()["capabilities"]
+
+
+@pytest.mark.parametrize(
+    "attribute,value",
+    [
+        ("agent_id", "fake_agent"),
+        ("department", "Fake Department"),
+        ("capabilities", ("delete",)),
+    ],
+)
+def test_agent_identity_fields_are_immutable(attribute, value):
+    agent = MockAgent()
+
+    with pytest.raises(AttributeError):
+        setattr(agent, attribute, value)
+
+
+def test_agent_capabilities_cannot_be_modified():
+    agent = MockAgent()
+
+    with pytest.raises(AttributeError):
+        agent.capabilities.append("delete")

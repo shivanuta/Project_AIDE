@@ -1,5 +1,6 @@
 
 import pytest
+from pydantic import ValidationError
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -8,7 +9,7 @@ from app.database import get_connection, initialize_database
 from app.auth.models import initialize_auth_tables
 from app.auth.routes import router as auth_router
 from app.auth.service import create_user
-from app.purchase_routes import router as purchase_router
+from app.purchase_routes import PurchaseItemCreate, router as purchase_router
 
 
 PASSWORD = "TestPassword@12345"
@@ -415,3 +416,98 @@ def test_expense_allocation_does_not_expose_internal_errors(
     connection.close()
 
     assert count == 0
+@pytest.mark.parametrize("role", ["admin", "manager"])
+def test_admin_and_manager_can_create_purchase(purchase_client, role):
+    result = create_purchase(purchase_client, role=role)
+
+    assert result["message"] == "Purchase created successfully"
+
+
+def test_admin_can_add_purchase_expenses(purchase_client):
+    client = purchase_client["client"]
+    purchase = create_purchase(purchase_client, role="admin")
+    csrf = login(client, "admin")
+
+    response = client.post(
+        f"/purchases/{purchase['purchase_id']}/expenses",
+        json={
+            "expenses": [
+                {
+                    "expense_type": "Transportation",
+                    "amount_paise": 10000,
+                    "recoverable_gst_paise": 0,
+                }
+            ]
+        },
+        headers={"X-CSRF-Token": csrf},
+    )
+
+    assert response.status_code == 200
+
+
+def test_viewer_cannot_add_purchase_expenses(purchase_client):
+    client = purchase_client["client"]
+    purchase = create_purchase(purchase_client)
+    csrf = login(client, "viewer")
+
+    response = client.post(
+        f"/purchases/{purchase['purchase_id']}/expenses",
+        json={
+            "expenses": [
+                {
+                    "expense_type": "Transportation",
+                    "amount_paise": 10000,
+                    "recoverable_gst_paise": 0,
+                }
+            ]
+        },
+        headers={"X-CSRF-Token": csrf},
+    )
+
+    assert response.status_code == 403
+
+
+def test_purchase_expenses_require_csrf(purchase_client):
+    client = purchase_client["client"]
+    purchase = create_purchase(purchase_client)
+    login(client, "manager")
+
+    response = client.post(
+        f"/purchases/{purchase['purchase_id']}/expenses",
+        json={
+            "expenses": [
+                {
+                    "expense_type": "Transportation",
+                    "amount_paise": 10000,
+                    "recoverable_gst_paise": 0,
+                }
+            ]
+        },
+    )
+
+    assert response.status_code == 403
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["quantity", "stock_quantity", "conversion_factor"],
+)
+@pytest.mark.parametrize(
+    "value",
+    [float("nan"), float("inf"), float("-inf")],
+    ids=["nan", "positive-infinity", "negative-infinity"],
+)
+def test_purchase_item_rejects_non_finite_values(field, value):
+    payload = {
+        "product_id": 1,
+        "quantity": 2,
+        "purchase_unit_id": 1,
+        "stock_quantity": 2,
+        "conversion_factor": 1,
+        "unit_cost_paise": 10000,
+        "gst_rate_bps": 1800,
+        "input_gst_paise": 3600,
+    }
+
+    with pytest.raises(ValidationError):
+        PurchaseItemCreate(**(payload | {field: value}))

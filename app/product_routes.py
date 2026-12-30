@@ -664,7 +664,7 @@ def update_product(
 def update_manual_selling_price(
     product_id: int,
     price_data: ManualSellingPriceUpdate,
-    current_user: dict = Depends(require_permission("pricing.manage"))
+    current_user: dict = Depends(require_permission("products.pricing.manage"))
 ):
 
     conn = get_connection()
@@ -808,7 +808,7 @@ def update_manual_selling_price(
 @router.put("/{product_id}/selling-price/auto")
 def switch_to_auto_selling_price(
     product_id: int,
-    current_user: dict = Depends(require_permission("pricing.manage"))
+    current_user: dict = Depends(require_permission("products.pricing.manage"))
 ):
 
     conn = get_connection()

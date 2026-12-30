@@ -1,5 +1,8 @@
 
-from fastapi import APIRouter, Request, HTTPException
+from fastapi import APIRouter, Request, HTTPException, Depends
+
+from app.auth.dependencies import require_permission
+
 from app.ai.monitoring.incident_manager import (
     list_incidents,
     acknowledge_incident,
@@ -12,7 +15,7 @@ router = APIRouter(
 )
 
 
-def get_engine(request: Request):
+def get_runtime(request: Request):
     runtime = getattr(request.app.state, "ai_runtime", None)
 
     if runtime is None:
@@ -21,17 +24,44 @@ def get_engine(request: Request):
             detail="AI runtime is not initialized.",
         )
 
+    required_keys = {
+        "monitoring_engine",
+        "supervisor",
+        "authorization",
+    }
+
+    if not required_keys.issubset(runtime):
+        raise HTTPException(
+            status_code=503,
+            detail="AI runtime is not properly configured.",
+        )
+
+    return runtime
+
+
+def get_engine(request: Request):
+    runtime = get_runtime(request)
     return runtime["monitoring_engine"]
 
 
 @router.get("/status")
-def supervisor_status(request: Request):
+def supervisor_status(
+    request: Request,
+    current_user: dict = Depends(
+        require_permission("supervisor.read")
+    ),
+):
     engine = get_engine(request)
     return engine.get_status()
 
 
 @router.post("/start")
-def start_supervisor(request: Request):
+def start_supervisor(
+    request: Request,
+    current_user: dict = Depends(
+        require_permission("supervisor.manage")
+    ),
+):
     engine = get_engine(request)
     started = engine.start()
 
@@ -47,7 +77,12 @@ def start_supervisor(request: Request):
 
 
 @router.post("/stop")
-def stop_supervisor(request: Request):
+def stop_supervisor(
+    request: Request,
+    current_user: dict = Depends(
+        require_permission("supervisor.manage")
+    ),
+):
     engine = get_engine(request)
     stopped = engine.stop()
 
@@ -69,9 +104,21 @@ def stop_supervisor(request: Request):
 
 
 @router.get("/incidents")
-def supervisor_incidents(status: str | None = None):
+def supervisor_incidents(
+    request: Request,
+    status: str | None = None,
+    current_user: dict = Depends(
+        require_permission("supervisor.read")
+    ),
+):
+    runtime = get_runtime(request)
+
     try:
-        incidents = list_incidents(status=status)
+        incidents = list_incidents(
+            actor=runtime["supervisor"],
+            authorization=runtime["authorization"],
+            status=status,
+        )
 
         return {
             "total_incidents": len(incidents),
@@ -85,9 +132,29 @@ def supervisor_incidents(status: str | None = None):
             detail=str(error),
         )
 
+
 @router.patch("/incidents/{incident_id}/acknowledge")
-def acknowledge_supervisor_incident(incident_id: str):
-    result = acknowledge_incident(incident_id)
+def acknowledge_supervisor_incident(
+    incident_id: str,
+    request: Request,
+    current_user: dict = Depends(
+        require_permission("incidents.manage")
+    ),
+):
+    runtime = get_runtime(request)
+
+    try:
+        result = acknowledge_incident(
+            incident_id,
+            actor=runtime["supervisor"],
+            authorization=runtime["authorization"],
+        )
+
+    except ValueError as error:
+        raise HTTPException(
+            status_code=400,
+            detail=str(error),
+        )
 
     if result is None:
         raise HTTPException(
@@ -102,8 +169,27 @@ def acknowledge_supervisor_incident(incident_id: str):
 
 
 @router.patch("/incidents/{incident_id}/resolve")
-def resolve_supervisor_incident(incident_id: str):
-    result = resolve_incident(incident_id)
+def resolve_supervisor_incident(
+    incident_id: str,
+    request: Request,
+    current_user: dict = Depends(
+        require_permission("incidents.manage")
+    ),
+):
+    runtime = get_runtime(request)
+
+    try:
+        result = resolve_incident(
+            incident_id,
+            actor=runtime["supervisor"],
+            authorization=runtime["authorization"],
+        )
+
+    except ValueError as error:
+        raise HTTPException(
+            status_code=400,
+            detail=str(error),
+        )
 
     if result is None:
         raise HTTPException(

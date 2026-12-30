@@ -145,7 +145,11 @@ class AgentAuthorization:
         self.require_permission(
             actor, "task.execute_assigned"
         )
-
+        if created_by != self.MAIN_AGENT:
+            raise PermissionError(
+                "Department Agents can execute only tasks "
+                "created by Main Agent"
+            )
         if task_agent_id != actor_id:
             raise PermissionError(
                 "Agent can execute only its own assigned tasks"

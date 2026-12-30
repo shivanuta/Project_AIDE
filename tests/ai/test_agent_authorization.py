@@ -169,3 +169,14 @@ def test_replaced_agent_object_is_rejected(
             fake_agent,
             "task.create",
         )
+def test_department_agent_cannot_execute_task_not_created_by_main(
+    authorization_system,
+):
+    _, agents, auth = authorization_system
+
+    with pytest.raises(PermissionError):
+        auth.require_task_execution(
+            agents["inventory_agent"],
+            "inventory_agent",
+            "rogue_agent",
+        )

@@ -1,10 +1,9 @@
-
 import pytest
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.database import get_connection, initialize_database
+from app.database import initialize_database
 from app.auth.models import initialize_auth_tables
 from app.auth.routes import router as auth_router
 from app.auth.service import create_user
@@ -186,6 +185,7 @@ def test_customer_list_does_not_expose_internal_errors(
     assert "Sensitive database details" not in response.text
     assert response.json()["detail"] == "Unable to retrieve customers."
 
+
 def test_duplicate_gstin_is_rejected(customer_client):
     client = customer_client["client"]
     csrf = login(client, "staff")
@@ -271,3 +271,58 @@ def test_customer_creation_handles_database_connection_failure(
     assert response.status_code == 500
     assert "Sensitive database connection details" not in response.text
     assert response.json()["detail"] == "Unable to create customer."
+
+
+@pytest.mark.parametrize(
+    "role",
+    ["admin", "manager"],
+)
+def test_admin_and_manager_can_create_customer(
+    customer_client,
+    role,
+):
+    client = customer_client["client"]
+    csrf = login(client, role)
+
+    response = client.post(
+        "/customers/",
+        json=customer_payload(),
+        headers={"X-CSRF-Token": csrf},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["name"] == "Test Customer"
+
+
+@pytest.mark.parametrize(
+    "role",
+    ["admin", "manager"],
+)
+def test_admin_and_manager_can_read_customers(
+    customer_client,
+    role,
+):
+    client = customer_client["client"]
+    login(client, role)
+
+    response = client.get("/customers/")
+
+    assert response.status_code == 200
+    assert response.json()["total_customers"] == 0
+
+
+@pytest.mark.parametrize(
+    "role",
+    ["admin", "manager", "staff", "viewer"],
+)
+def test_all_roles_can_read_customers(
+    customer_client,
+    role,
+):
+    client = customer_client["client"]
+    login(client, role)
+
+    response = client.get("/customers/")
+
+    assert response.status_code == 200
+    assert response.json()["total_customers"] == 0

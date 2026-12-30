@@ -52,9 +52,12 @@ ROLE_PERMISSIONS = {
         "customers.read",
         "customers.manage",
         "company.read",
+        "company.manage",
         "ai_tools.use",
         "supervisor.read",
+        "office.read",
         "incidents.manage",
+        "supervisor.manage",
     },
 
     "staff": {
@@ -168,10 +171,10 @@ def verify_token_hash(
 ) -> bool:
     """Constant-time token hash comparison."""
 
-    if not isinstance(token, str):
+    if not isinstance(token, str) or not token:
         return False
 
-    if not isinstance(expected_hash, str):
+    if not isinstance(expected_hash, str) or not expected_hash:
         return False
 
     actual_hash = hash_token(token)
@@ -188,10 +191,16 @@ def has_permission(
 ) -> bool:
     """Check whether a role has a requested permission."""
 
-    if role not in ROLES:
+    # Reject malformed role values safely.
+    if not isinstance(role, str):
         return False
 
+    # Reject invalid permission values.
     if not isinstance(permission, str) or not permission:
+        return False
+
+    # Reject unknown roles.
+    if role not in ROLES:
         return False
 
     permissions = ROLE_PERMISSIONS.get(role, set())

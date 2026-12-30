@@ -122,3 +122,114 @@ def test_logout_with_csrf(client):
     me_response = client.get("/auth/me")
 
     assert me_response.status_code == 401
+
+
+def test_logout_rejects_invalid_csrf(client):
+    login(client)
+
+    response = client.post(
+        "/auth/logout",
+        headers={"X-CSRF-Token": "invalid-token"},
+    )
+
+    assert response.status_code == 403
+
+    me_response = client.get("/auth/me")
+    assert me_response.status_code == 200
+
+
+def test_password_change_requires_csrf(client):
+    login(client)
+
+    response = client.post(
+        "/auth/change-password",
+        json={
+            "current_password": "TestAdminPassword@123",
+            "new_password": "New-TestAdminPassword@2026!",
+        },
+    )
+
+    assert response.status_code == 403
+
+
+def test_password_change_rejects_invalid_csrf(client):
+    login(client)
+
+    response = client.post(
+        "/auth/change-password",
+        headers={"X-CSRF-Token": "invalid-token"},
+        json={
+            "current_password": "TestAdminPassword@123",
+            "new_password": "New-TestAdminPassword@2026!",
+        },
+    )
+
+    assert response.status_code == 403
+def test_session_cookie_security_attributes(client):
+    response = login(client)
+
+    assert response.status_code == 200
+
+    cookie = response.headers["set-cookie"].lower()
+
+    assert "httponly" in cookie
+    assert "samesite=lax" in cookie
+    assert "path=/" in cookie
+    assert "max-age=43200" in cookie
+
+
+def test_session_cookie_secure_flag_when_enabled(client, monkeypatch):
+    monkeypatch.setenv("AIDE_COOKIE_SECURE", "true")
+
+    response = login(client)
+
+    assert response.status_code == 200
+
+    cookie = response.headers["set-cookie"].lower()
+
+    assert "secure" in cookie
+    assert "httponly" in cookie
+    assert "samesite=lax" in cookie
+def test_logout_clears_session_cookie_securely(client):
+    login_response = login(client)
+    csrf = login_response.json()["csrf_token"]
+
+    response = client.post(
+        "/auth/logout",
+        headers={"X-CSRF-Token": csrf},
+    )
+
+    assert response.status_code == 200
+
+    cookie = response.headers["set-cookie"].lower()
+
+    assert "aide_session=" in cookie
+    assert "max-age=0" in cookie
+    assert "httponly" in cookie
+    assert "samesite=lax" in cookie
+    assert "path=/" in cookie
+def test_password_change_clears_session_cookie(client):
+    login_response = login(client)
+    csrf = login_response.json()["csrf_token"]
+
+    response = client.post(
+        "/auth/change-password",
+        headers={"X-CSRF-Token": csrf},
+        json={
+            "current_password": "TestAdminPassword@123",
+            "new_password": "New-TestAdminPassword@2026!",
+        },
+    )
+
+    assert response.status_code == 200
+
+    cookie = response.headers["set-cookie"].lower()
+
+    assert "aide_session=" in cookie
+    assert "max-age=0" in cookie
+    assert "httponly" in cookie
+    assert "samesite=lax" in cookie
+    assert "path=/" in cookie
+
+    me_response = client.get("/auth/me")
+    assert me_response.status_code == 401

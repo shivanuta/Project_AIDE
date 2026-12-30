@@ -31,6 +31,7 @@ class SupervisorAgent(BaseAgent):
                 "escalate_errors",
                 "record_incidents",
                 "resolve_completed_task_incidents",
+                "resolve_recovered_agent_incidents",
             ],
         )
 
@@ -191,6 +192,81 @@ class SupervisorAgent(BaseAgent):
 
         return recorded
 
+    def resolve_recovered_agent_incidents(self):
+        resolved = []
+
+        active_incidents = (
+            list_incidents(
+                status="OPEN",
+                actor=self,
+                authorization=self.authorization,
+            )
+            + list_incidents(
+                status="ACKNOWLEDGED",
+                actor=self,
+                authorization=self.authorization,
+            )
+        )
+
+        recoverable_types = {
+            "agent_error",
+            "agent_execution_time",
+        }
+
+        for incident in active_incidents:
+            if incident["incident_type"] not in recoverable_types:
+                continue
+
+            try:
+                agent_info = self.registry.get(
+                    incident["agent_id"]
+                ).get_info()
+            except KeyError:
+                continue
+
+            if agent_info["status"] != "idle":
+                continue
+
+            if agent_info["last_error"] is not None:
+                continue
+
+            last_completed_at = agent_info.get(
+                "last_completed_at"
+            )
+
+            if not last_completed_at:
+                continue
+
+            try:
+                completion_time = datetime.fromisoformat(
+                    last_completed_at
+                )
+
+                incident_time = datetime.fromisoformat(
+                    incident["last_detected_at"]
+                )
+            except (TypeError, ValueError):
+                continue
+
+            if completion_time <= incident_time:
+                continue
+
+            result = resolve_incident(
+                incident["incident_id"],
+                actor=self,
+                authorization=self.authorization,
+            )
+
+            if result and result["status"] == "RESOLVED":
+                resolved.append({
+                    "incident_id": incident["incident_id"],
+                    "agent_id": incident["agent_id"],
+                    "incident_type": incident["incident_type"],
+                    "status": "RESOLVED",
+                })
+
+        return resolved
+
     def resolve_completed_task_incidents(self):
         resolved = []
 
@@ -322,13 +398,22 @@ class SupervisorAgent(BaseAgent):
         incidents = self.record_issues(issues)
         alert_sent = self.escalate_issues(incidents)
 
-        resolved_incidents = (
+        resolved_agent_incidents = (
+            self.resolve_recovered_agent_incidents()
+        )
+
+        resolved_task_incidents = (
             self.resolve_completed_task_incidents()
+        )
+
+        resolved_incidents = (
+            resolved_agent_incidents
+            + resolved_task_incidents
         )
 
         resolved_task_ids = {
             item["task_id"]
-            for item in resolved_incidents
+            for item in resolved_task_incidents
         }
 
         if resolved_task_ids:

@@ -70,12 +70,14 @@ class BaseAgent(ABC):
                 "Agent capabilities must contain non-empty strings"
             )
 
-        self.agent_id = agent_id.strip()
+        # Immutable agent identity and configuration.
+        self._agent_id = agent_id.strip()
         self.name = name.strip()
-        self.department = department.strip()
+        self._department = department.strip()
         self.description = description.strip()
-        self.capabilities = list(capabilities)
+        self._capabilities = tuple(capabilities)
 
+        # Dynamic runtime state.
         self.status = "idle"
         self.last_error = None
         self.last_active = None
@@ -86,6 +88,18 @@ class BaseAgent(ABC):
 
         self._active_started_monotonic = None
         self._state_lock = threading.Lock()
+
+    @property
+    def agent_id(self) -> str:
+        return self._agent_id
+
+    @property
+    def department(self) -> str:
+        return self._department
+
+    @property
+    def capabilities(self) -> tuple[str, ...]:
+        return self._capabilities
 
     @abstractmethod
     def process(self, task: dict[str, Any]) -> dict[str, Any]:

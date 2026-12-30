@@ -246,3 +246,15 @@ def test_find_by_department_rejects_invalid_type(value):
 
     with pytest.raises(ValueError, match="Department must be a string"):
         registry.find_by_department(value)
+@pytest.mark.parametrize(
+    "value",
+    [None, 123, True, []],
+)
+def test_find_by_capability_rejects_invalid_type(value):
+    registry = AgentRegistry()
+
+    with pytest.raises(
+        ValueError,
+        match="Capability must be a string",
+    ):
+        registry.find_by_capability(value)

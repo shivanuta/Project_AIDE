@@ -1,6 +1,7 @@
 
-from datetime import datetime, timezone
+import sqlite3
 from uuid import uuid4
+from datetime import datetime, timezone
 
 from app.database import get_connection
 
@@ -10,14 +11,18 @@ def utc_now():
 
 
 def _authorize(actor, authorization, permission):
-    if authorization is None:
-        raise PermissionError("Incident authorization is required.")
+    if actor is None or authorization is None:
+        raise PermissionError(
+            "Actor and authorization are required."
+        )
 
-    authorization.require_permission(actor, permission)
+    authorization.require_permission(
+        actor,
+        permission,
+    )
 
 
 def initialize_incident_table():
-    """System-level database initialization."""
     connection = get_connection()
 
     try:
@@ -33,20 +38,47 @@ def initialize_incident_table():
                 last_detected_at TEXT NOT NULL,
                 occurrence_count INTEGER NOT NULL DEFAULT 1,
                 resolved_at TEXT,
-                CHECK (severity IN ('LOW', 'MEDIUM', 'HIGH', 'CRITICAL')),
-                CHECK (status IN ('OPEN', 'ACKNOWLEDGED', 'RESOLVED')),
+
+                CHECK (
+                    severity IN (
+                        'LOW',
+                        'MEDIUM',
+                        'HIGH',
+                        'CRITICAL'
+                    )
+                ),
+
+                CHECK (
+                    status IN (
+                        'OPEN',
+                        'ACKNOWLEDGED',
+                        'RESOLVED'
+                    )
+                ),
+
                 CHECK (occurrence_count >= 1)
             )
         """)
 
         connection.execute("""
-            CREATE INDEX IF NOT EXISTS idx_ai_incidents_status
+            CREATE INDEX IF NOT EXISTS
+            idx_ai_incidents_status
             ON ai_incidents(status)
         """)
 
         connection.execute("""
-            CREATE INDEX IF NOT EXISTS idx_ai_incidents_agent
+            CREATE INDEX IF NOT EXISTS
+            idx_ai_incidents_agent
             ON ai_incidents(agent_id)
+        """)
+
+        # Prevent duplicate active incidents for the same
+        # agent and incident type.
+        connection.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS
+            idx_ai_incidents_one_active_per_type
+            ON ai_incidents(agent_id, incident_type)
+            WHERE status != 'RESOLVED'
         """)
 
         connection.commit()
@@ -60,40 +92,49 @@ def initialize_incident_table():
 
 
 def record_incident(
+    *,
+    actor,
+    authorization,
     agent_id,
     incident_type,
     description,
     severity="MEDIUM",
-    *,
-    actor,
-    authorization,
 ):
-    _authorize(actor, authorization, "incident.record")
+    _authorize(
+        actor,
+        authorization,
+        "incident.record",
+    )
+
+    if not isinstance(agent_id, str) or not agent_id.strip():
+        raise ValueError("agent_id is required.")
 
     if (
-        not isinstance(agent_id, str)
-        or not agent_id.strip()
-        or not isinstance(incident_type, str)
+        not isinstance(incident_type, str)
         or not incident_type.strip()
-        or not isinstance(description, str)
+    ):
+        raise ValueError("incident_type is required.")
+
+    if (
+        not isinstance(description, str)
         or not description.strip()
     ):
-        raise ValueError("Incident details cannot be empty.")
+        raise ValueError("description is required.")
 
     if not isinstance(severity, str):
-        raise ValueError("Invalid incident severity.")
+        raise ValueError("Invalid severity.")
 
     severity = severity.upper()
 
-    severity_order = {
-        "LOW": 1,
-        "MEDIUM": 2,
-        "HIGH": 3,
-        "CRITICAL": 4,
+    valid_severities = {
+        "LOW",
+        "MEDIUM",
+        "HIGH",
+        "CRITICAL",
     }
 
-    if severity not in severity_order:
-        raise ValueError("Invalid incident severity.")
+    if severity not in valid_severities:
+        raise ValueError("Invalid severity.")
 
     agent_id = agent_id.strip()
     incident_type = incident_type.strip()
@@ -102,56 +143,74 @@ def record_incident(
     connection = get_connection()
 
     try:
+        # Serialize concurrent incident writers.
+        connection.execute("BEGIN IMMEDIATE")
+
         now = utc_now()
 
-        existing = connection.execute("""
-            SELECT incident_id, severity
+        existing = connection.execute(
+            """
+            SELECT *
             FROM ai_incidents
             WHERE agent_id = ?
               AND incident_type = ?
               AND status != 'RESOLVED'
-            ORDER BY first_detected_at DESC
             LIMIT 1
-        """, (agent_id, incident_type)).fetchone()
+            """,
+            (agent_id, incident_type),
+        ).fetchone()
 
         if existing:
-            incident_id = existing["incident_id"]
-            previous_severity = existing["severity"]
+            current_severity = existing["severity"]
 
-            severity_escalated = (
-                severity_order[severity]
-                > severity_order[previous_severity]
+            severity_rank = {
+                "LOW": 1,
+                "MEDIUM": 2,
+                "HIGH": 3,
+                "CRITICAL": 4,
+            }
+
+            new_severity = (
+                severity
+                if severity_rank[severity]
+                > severity_rank[current_severity]
+                else current_severity
             )
 
-            final_severity = (
-                severity if severity_escalated
-                else previous_severity
+            action = (
+                "severity_escalated"
+                if new_severity != current_severity
+                else "updated"
             )
 
-            connection.execute("""
+            connection.execute(
+                """
                 UPDATE ai_incidents
-                SET last_detected_at = ?,
+                SET
+                    last_detected_at = ?,
                     occurrence_count = occurrence_count + 1,
                     severity = ?,
                     description = ?
                 WHERE incident_id = ?
-            """, (
-                now,
-                final_severity,
-                description,
-                incident_id,
-            ))
-
-            action = (
-                "severity_escalated"
-                if severity_escalated
-                else "updated"
+                """,
+                (
+                    now,
+                    new_severity,
+                    description,
+                    existing["incident_id"],
+                ),
             )
+
+            incident_id = existing["incident_id"]
 
         else:
             incident_id = str(uuid4())
 
-            connection.execute("""
+            new_severity = severity
+            action = "created"
+
+            connection.execute(
+                """
                 INSERT INTO ai_incidents (
                     incident_id,
                     agent_id,
@@ -160,26 +219,28 @@ def record_incident(
                     description,
                     status,
                     first_detected_at,
-                    last_detected_at
+                    last_detected_at,
+                    occurrence_count
                 )
-                VALUES (?, ?, ?, ?, ?, 'OPEN', ?, ?)
-            """, (
-                incident_id,
-                agent_id,
-                incident_type,
-                severity,
-                description,
-                now,
-                now,
-            ))
-
-            action = "created"
+                VALUES (?, ?, ?, ?, ?, 'OPEN', ?, ?, 1)
+                """,
+                (
+                    incident_id,
+                    agent_id,
+                    incident_type,
+                    severity,
+                    description,
+                    now,
+                    now,
+                ),
+            )
 
         connection.commit()
 
         return {
             "incident_id": incident_id,
             "action": action,
+            "severity": new_severity,
         }
 
     except Exception:
@@ -191,12 +252,16 @@ def record_incident(
 
 
 def list_incidents(
-    status=None,
     *,
     actor,
     authorization,
+    status=None,
 ):
-    _authorize(actor, authorization, "incident.list")
+    _authorize(
+        actor,
+        authorization,
+        "incident.list",
+    )
 
     connection = get_connection()
 
@@ -207,26 +272,33 @@ def list_incidents(
 
             status = status.upper()
 
-            if status not in (
+            valid_statuses = {
                 "OPEN",
                 "ACKNOWLEDGED",
                 "RESOLVED",
-            ):
+            }
+
+            if status not in valid_statuses:
                 raise ValueError("Invalid incident status.")
 
-            rows = connection.execute("""
+            rows = connection.execute(
+                """
                 SELECT *
                 FROM ai_incidents
                 WHERE status = ?
                 ORDER BY last_detected_at DESC
-            """, (status,)).fetchall()
+                """,
+                (status,),
+            ).fetchall()
 
         else:
-            rows = connection.execute("""
+            rows = connection.execute(
+                """
                 SELECT *
                 FROM ai_incidents
                 ORDER BY last_detected_at DESC
-            """).fetchall()
+                """
+            ).fetchall()
 
         return [dict(row) for row in rows]
 
@@ -240,30 +312,41 @@ def acknowledge_incident(
     actor,
     authorization,
 ):
-    _authorize(actor, authorization, "incident.resolve")
+    _authorize(
+        actor,
+        authorization,
+        "incident.resolve",
+    )
 
     if not isinstance(incident_id, str) or not incident_id.strip():
-        raise ValueError("Incident ID cannot be empty.")
+        raise ValueError("incident_id is required.")
 
+    incident_id = incident_id.strip()
     connection = get_connection()
 
     try:
-        cursor = connection.execute("""
+        connection.execute(
+            """
             UPDATE ai_incidents
             SET status = 'ACKNOWLEDGED'
             WHERE incident_id = ?
               AND status = 'OPEN'
-        """, (incident_id,))
+            """,
+            (incident_id,),
+        )
+
+        row = connection.execute(
+            """
+            SELECT *
+            FROM ai_incidents
+            WHERE incident_id = ?
+            """,
+            (incident_id,),
+        ).fetchone()
 
         connection.commit()
 
-        if cursor.rowcount == 0:
-            return None
-
-        return {
-            "incident_id": incident_id,
-            "status": "ACKNOWLEDGED",
-        }
+        return dict(row) if row else None
 
     except Exception:
         connection.rollback()
@@ -279,34 +362,46 @@ def resolve_incident(
     actor,
     authorization,
 ):
-    _authorize(actor, authorization, "incident.resolve")
+    _authorize(
+        actor,
+        authorization,
+        "incident.resolve",
+    )
 
     if not isinstance(incident_id, str) or not incident_id.strip():
-        raise ValueError("Incident ID cannot be empty.")
+        raise ValueError("incident_id is required.")
 
+    incident_id = incident_id.strip()
     connection = get_connection()
 
     try:
-        now = utc_now()
-
-        cursor = connection.execute("""
+        connection.execute(
+            """
             UPDATE ai_incidents
-            SET status = 'RESOLVED',
+            SET
+                status = 'RESOLVED',
                 resolved_at = ?
             WHERE incident_id = ?
-              AND status IN ('OPEN', 'ACKNOWLEDGED')
-        """, (now, incident_id))
+              AND status != 'RESOLVED'
+            """,
+            (
+                utc_now(),
+                incident_id,
+            ),
+        )
+
+        row = connection.execute(
+            """
+            SELECT *
+            FROM ai_incidents
+            WHERE incident_id = ?
+            """,
+            (incident_id,),
+        ).fetchone()
 
         connection.commit()
 
-        if cursor.rowcount == 0:
-            return None
-
-        return {
-            "incident_id": incident_id,
-            "status": "RESOLVED",
-            "resolved_at": now,
-        }
+        return dict(row) if row else None
 
     except Exception:
         connection.rollback()

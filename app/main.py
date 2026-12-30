@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from app.database import initialize_database
-
+from app.ai.office.office_routes import router as office_router
 from app.product_routes import router as product_router
 from app.supplier_routes import router as supplier_router
 from app.wire_routes import router as wire_router
@@ -68,6 +68,7 @@ app.include_router(auth_router)
 
 # Project_AIDE Supervisor API.
 app.include_router(supervisor_router)
+app.include_router(office_router)
 
 
 @app.get("/")
